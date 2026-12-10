@@ -111,6 +111,7 @@ namespace litehtml
 
         virtual void        set_attr(const char* name, const char* val);
         virtual const char* get_attr(const char* name, const char* def = nullptr) const;
+        std::string         resolved_lang() const;
         virtual void        apply_stylesheet(const litehtml::css& stylesheet);
         virtual void        refresh_styles();
         virtual bool        is_white_space() const;
