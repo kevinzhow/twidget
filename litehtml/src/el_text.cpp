@@ -889,25 +889,7 @@ const std::vector<size_t>& litehtml::el_text::hyphenation_points()
                 return *m_hyphenation;
         }
     // Explicit empty lang="" marks unknown and skips cont->get_language.
-    std::string language;
-    bool        has_lang = false;
-    for(element::ptr el = el_parent; el; el = el->parent())
-    {
-        const char* lang = el->get_attr("lang");
-        if(!lang)
-            lang = el->get_attr("xml:lang");
-        if(lang)
-        {
-            language = lang;
-            has_lang = true;
-            break;
-        }
-    }
-    if(!has_lang)
-    {
-        std::string culture;
-        cont->get_language(language, culture);
-    }
+    const std::string language = el_parent->resolved_lang();
     // Untagged paragraph containing Japanese prose skips fallback English hyphenation.
     if(language.empty())
     {
@@ -1087,21 +1069,7 @@ char32_t litehtml::el_text::rule_char(char32_t c) const
         if(on)
         {
             // The language: the nearest lang or xml:lang, else the container's.
-            std::string language, culture;
-            bool        found = false;
-            for(element::ptr el = el_parent; el && !found; el = el->parent())
-            {
-                const char* lang = el->get_attr("lang");
-                if(!lang)
-                    lang = el->get_attr("xml:lang");
-                if(lang)
-                {
-                    language = lang;
-                    found    = true;
-                }
-            }
-            if(!found)
-                get_document()->container()->get_language(language, culture);
+            const std::string language = el_parent->resolved_lang();
             on = language.size() >= 2 && (language[0] | 0x20) == 'j' && (language[1] | 0x20) == 'a' &&
                  (language.size() == 2 || language[2] == '-' || language[2] == '_');
         }

@@ -3832,6 +3832,35 @@ namespace litehtml
         return false;
     }
 
+    bool document::match_lang(const std::string& lang)
+    {
+        auto norm = [](const std::string& s) {
+            std::string out;
+            out.reserve(s.size());
+            for(unsigned char c : s)
+            {
+                if(c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                    continue;
+                out.push_back(c == '_' ? '-' : static_cast<char>(std::tolower(c)));
+            }
+            return out;
+        };
+        const std::string range = norm(lang);
+        if(range.empty())
+            return false;
+        auto matches = [&range](const std::string& tag) {
+            return !tag.empty() && (tag == range || tag.compare(0, range.size() + 1, range + "-") == 0);
+        };
+        std::string doc_lang = !m_culture.empty() ? m_culture : m_lang;
+        if(doc_lang.empty() && m_container)
+        {
+            std::string l, c;
+            m_container->get_language(l, c);
+            doc_lang = (!l.empty() && !c.empty()) ? (l + "-" + c) : l;
+        }
+        return matches(norm(doc_lang)) || matches(norm(m_lang)) || matches(norm(m_culture));
+    }
+
     bool document::lang_changed()
     {
         invalidate_paint();

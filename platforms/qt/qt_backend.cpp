@@ -412,7 +412,11 @@ QStringList QtBackend::resolve_families(const std::string& families) {
 }
 
 int QtBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, FontMetrics& out) {
-    FaceKey key{families, size, weight, italic, features};
+    return create_font(families, size, weight, italic, features, out, "");
+}
+
+int QtBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, FontMetrics& out, const std::string& lang) {
+    FaceKey key{families, size, weight, italic, features, lang};
     auto it = faces_.find(key);
     if (it == faces_.end()) {
         auto face = std::make_shared<Face>();

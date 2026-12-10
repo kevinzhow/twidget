@@ -23,6 +23,7 @@ namespace twlite
         D2DBackend(ID2D1Device* device, IDWriteFactory* dwrite, IWICImagingFactory* wic);
 
         int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features, FontMetrics& out) override;
+        int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features, FontMetrics& out, const std::string& lang) override;
         void delete_font(int font) override;
         float text_width(int font, const std::string& text) override;
         bool load_image(int id, const std::string& url, float& w, float& h) override;
@@ -59,7 +60,7 @@ namespace twlite
             std::unordered_map<std::string, Layout> layouts;
         };
 
-        using FaceKey = std::tuple<std::string, float, int, bool, std::string>;
+        using FaceKey = std::tuple<std::string, float, int, bool, std::string, std::string>;
 
         void paint_span(std::span<const Command> list, ID2D1DeviceContext* ctx);
         // Draws a keyed group (`inner`, between its GroupPush and GroupPop) from its raster, made first

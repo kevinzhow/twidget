@@ -18,6 +18,7 @@ using namespace twlite;
 namespace {
 
 struct StubBackend : Backend {
+    using Backend::create_font;
     int next = 0;
     int create_font(const std::string&, float size, int, bool, const std::string&, FontMetrics& out) override {
         out.ascent = size * 0.8f;

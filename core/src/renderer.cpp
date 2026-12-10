@@ -1748,7 +1748,7 @@ public:
     }
     // ── document_container: fonts and text ──
     litehtml::uint_ptr create_font(const litehtml::font_description& descr, const litehtml::document*, litehtml::font_metrics* fm) override {
-        Face* face = face_for(descr.family, float(descr.size), descr.weight, descr.style == litehtml::font_style_italic, descr.features);
+        Face* face = face_for(descr.family, float(descr.size), descr.weight, descr.style == litehtml::font_style_italic, descr.features, descr.lang);
         if (!face) return 0;
         face->uses++;
         Font f;
@@ -2797,9 +2797,9 @@ private:
             return w;
         }
     };
-    using FaceKey = std::tuple<std::string, float, int, bool, std::string>;
-    Face* face_for(const std::string& family, float size, int weight, bool italic, const std::string& features = {}) {
-        FaceKey key{family, size, weight, italic, features};
+    using FaceKey = std::tuple<std::string, float, int, bool, std::string, std::string>;
+    Face* face_for(const std::string& family, float size, int weight, bool italic, const std::string& features = {}, const std::string& lang = {}) {
+        FaceKey key{family, size, weight, italic, features, lang};
         auto it = faces_.find(key);
         if (it == faces_.end()) {
             // Past the bound, faces no document holds go, least recently used first.
@@ -2820,7 +2820,7 @@ private:
             }
             auto face = std::make_unique<Face>();
             face->pool = &width_bytes_;
-            face->handle = backend_.create_font(family, size, weight, italic, features, face->metrics);
+            face->handle = backend_.create_font(family, size, weight, italic, features, face->metrics, lang);
             if (!face->handle) return nullptr;
             it = faces_.emplace(std::move(key), std::move(face)).first;
         }

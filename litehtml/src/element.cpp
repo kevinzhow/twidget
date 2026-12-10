@@ -2,6 +2,7 @@
 #include "html.h"
 #include "element.h"
 #include "document.h"
+#include "document_container.h"
 #include "render_item.h"
 #include "render_ruby.h"
 #include "render_flex.h"
@@ -630,6 +631,44 @@ namespace litehtml
     void        element::on_click() LITEHTML_EMPTY_FUNC;
     void        element::compute_styles(bool /*recursive*/) LITEHTML_EMPTY_FUNC;
     const char* element::get_attr(const char* /*name*/, const char* def /*= 0*/) const LITEHTML_RETURN_FUNC(def);
+
+    std::string element::resolved_lang() const
+    {
+        auto trim_ws = [](const char* raw) {
+            std::string s(raw);
+            auto ws = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+            size_t a = 0;
+            while(a < s.size() && ws(static_cast<unsigned char>(s[a])))
+                ++a;
+            size_t b = s.size();
+            while(b > a && ws(static_cast<unsigned char>(s[b - 1])))
+                --b;
+            return s.substr(a, b - a);
+        };
+        auto own_lang = [](const element* el) -> const char* {
+            if(const char* lang = el->get_attr("lang"))
+                return lang;
+            return el->get_attr("xml:lang");
+        };
+        if(const char* lang = own_lang(this))
+            return trim_ws(lang);
+        for(element::ptr p = parent(); p; p = p->parent())
+        {
+            if(const char* lang = own_lang(p.get()))
+                return trim_ws(lang);
+        }
+        if(document* doc = doc_ptr(); doc && doc->container())
+        {
+            std::string language, culture;
+            doc->container()->get_language(language, culture);
+            language = trim_ws(language.c_str());
+            culture  = trim_ws(culture.c_str());
+            if(!language.empty() && !culture.empty())
+                return language + "-" + culture;
+            return language;
+        }
+        return {};
+    }
     bool        element::is_white_space() const LITEHTML_RETURN_FUNC(false);
     bool        element::is_space() const LITEHTML_RETURN_FUNC(false);
     bool        element::is_comment() const LITEHTML_RETURN_FUNC(false);

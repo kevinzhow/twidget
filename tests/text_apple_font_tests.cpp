@@ -96,8 +96,21 @@ static void test_apple_generic_families() {
     const auto koMono = apple_generic_families("monospace", "ko");
     CHECK(koMono.size() == 2 && koMono[0] == "Menlo", "ko monospace");
 
+    auto contains = [](const std::vector<std::string>& list, const std::string& target) {
+        for (const auto& item : list)
+            if (item == target) return true;
+        return false;
+    };
+
     const auto defSerif = apple_generic_families("serif", "");
-    CHECK(defSerif.size() == 3 && defSerif[0] == "Times New Roman" && defSerif[1] == "Georgia", "default serif");
+    CHECK(defSerif.size() == 2 && defSerif[0] == "Times New Roman" && defSerif[1] == "Georgia", "default serif");
+    CHECK(!contains(defSerif, "Hiragino Mincho ProN"), "default serif does not include Hiragino Mincho ProN");
+    CHECK(!contains(zhCnSerif, "Hiragino Mincho ProN"), "zh-CN serif does not include Hiragino Mincho ProN");
+    CHECK(!contains(apple_generic_families("serif", "zh-Hans"), "Hiragino Mincho ProN"),
+          "zh-Hans serif does not include Hiragino Mincho ProN");
+    CHECK(!contains(zhTwSerif, "Hiragino Mincho ProN"), "zh-TW serif does not include Hiragino Mincho ProN");
+    CHECK(!contains(koSerif, "Hiragino Mincho ProN"), "ko serif does not include Hiragino Mincho ProN");
+    CHECK(contains(jaSerif, "Hiragino Mincho ProN"), "ja serif includes Hiragino Mincho ProN");
     const auto defSans = apple_generic_families("sans-serif", "");
     CHECK(defSans.size() == 3 && defSans[0] == "Helvetica Neue", "default sans-serif");
     const auto defMono = apple_generic_families("monospace", "");
@@ -114,10 +127,14 @@ static void test_apple_generic_families() {
 
 static void test_apple_fallback_languages() {
     using namespace twtext;
-    CHECK(apple_fallback_languages("ja", "ja-JP") == (std::vector<std::string>{"ja-JP", "ja"}), "ja + ja-JP");
+    CHECK(apple_fallback_languages("ja", "ja-JP") == (std::vector<std::string>{"ja", "ja-JP"}), "ja + ja-JP puts language first");
+    CHECK(apple_fallback_languages("zh-Hans", "ja-JP") == (std::vector<std::string>{"zh-Hans", "ja-JP"}),
+          "zh-Hans + ja-JP puts element language first");
     CHECK(apple_fallback_languages("zh_CN", "") == (std::vector<std::string>{"zh-CN", "zh-Hans"}), "zh_CN -> zh-CN, zh-Hans");
-    CHECK(apple_fallback_languages("ja", "en-US,ja-JP") == (std::vector<std::string>{"en-US", "ja-JP", "ja"}), "ja + en-US,ja-JP");
-    CHECK(apple_fallback_languages("ja-JP", "ja_jp; en-US") == (std::vector<std::string>{"ja-jp", "en-US"}), "case-insensitive dedup + semicolon");
+    CHECK(apple_fallback_languages("ja", "en-US,ja-JP") == (std::vector<std::string>{"ja", "en-US", "ja-JP"}),
+          "ja + en-US,ja-JP puts language first");
+    CHECK(apple_fallback_languages("ja-JP", "ja_jp; en-US") == (std::vector<std::string>{"ja-JP", "en-US"}),
+          "case-insensitive dedup + semicolon keeps language first");
     CHECK(apple_fallback_languages("zh_TW", "") == (std::vector<std::string>{"zh-TW", "zh-Hant"}), "zh_TW -> zh-TW, zh-Hant");
     CHECK(apple_fallback_languages("", "").empty(), "empty inputs");
 }

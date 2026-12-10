@@ -10,9 +10,11 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Build
+import android.os.LocaleList
 import android.util.Base64
 import androidx.annotation.Keep
 import org.json.JSONArray
+import java.util.Locale
 
 @Keep
 class LitehtmlBackend {
@@ -34,11 +36,19 @@ class LitehtmlBackend {
      * in font-feature-settings syntax, empty for the font's defaults.
      */
     @Keep
-    fun createFont(families: String, sizePx: Float, weight: Int, italic: Boolean, features: String): FloatArray {
+    @JvmOverloads
+    fun createFont(families: String, sizePx: Float, weight: Int, italic: Boolean, features: String, lang: String = ""): FloatArray {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
         paint.textSize = sizePx
         paint.typeface = typeface(families, weight, italic)
         if (features.isNotEmpty()) paint.fontFeatureSettings = features
+        if (lang.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT >= 24) {
+                paint.textLocales = LocaleList.forLanguageTags(lang)
+            } else {
+                paint.textLocale = Locale.forLanguageTag(lang)
+            }
+        }
         val fm = paint.fontMetrics
         val id = ++nextFont
         fonts[id] = paint

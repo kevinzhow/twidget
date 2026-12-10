@@ -157,13 +157,21 @@ CGBackend::~CGBackend() {
     trim();
     for (auto& [k, l] : lines_) CFRelease(l);
     for (auto& [k, g] : gradients_) CGGradientRelease(g);
-    for (auto& [_, f] : fonts_) if (f.font) CFRelease(f.font);
+    for (auto& [_, f] : fonts_) {
+        if (f.font) CFRelease(f.font);
+        if (f.lang) CFRelease(f.lang);
+    }
     for (auto& [_, i] : images_) if (i) CGImageRelease(i);
     for (auto& [_, c] : canvases_) if (c.ctx) CGContextRelease(c.ctx);
     CGColorSpaceRelease(rgb_);
 }
 
 int CGBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, FontMetrics& out) {
+    return create_font(families, size, weight, italic, features, out, "");
+}
+
+int CGBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, FontMetrics& out, const std::string& lang) {
+    CFHolder cfLang(lang.empty() ? nullptr : cfstr(lang));
     CTFontRef base = nullptr;
     std::string list = families;
     size_t start = 0;
@@ -175,7 +183,7 @@ int CGBackend::create_font(const std::string& families, float size, int weight, 
         std::string l = lower(fam);
         const char* named = nullptr;
         if (l == "-apple-system" || l == "blinkmacsystemfont" || l == "system-ui" || l == "ui-sans-serif" || l == "sans-serif" || l == "segoe ui" || l == "roboto" || l == "inter") {
-            base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, nullptr);
+            base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, (CFStringRef)cfLang.ref);
         } else if (l == "serif" || l == "ui-serif") named = "Times New Roman";
         else if (l == "monospace" || l == "ui-monospace") named = "Menlo";
         else if (l == "cursive") named = "Snell Roundhand";
@@ -189,7 +197,7 @@ int CGBackend::create_font(const std::string& families, float size, int weight, 
             }
         }
     }
-    if (!base) base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, nullptr);
+    if (!base) base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, (CFStringRef)cfLang.ref);
     if (!base) return 0;
     // weight through the traits attribute (variable system font and family faces alike), italic as a symbolic trait
     CTFontRef font = base;
@@ -237,8 +245,24 @@ int CGBackend::create_font(const std::string& families, float size, int weight, 
             font = featured;
         }
     }
+    if (cfLang.ref) {
+        const void* lvals[] = {cfLang.ref};
+        CFHolder langs(CFArrayCreate(kCFAllocatorDefault, lvals, 1, &kCFTypeArrayCallBacks));
+        CFHolder cascade(langs.ref ? CTFontCopyDefaultCascadeListForLanguages(font, (CFArrayRef)langs.ref) : nullptr);
+        if (cascade.ref) {
+            const void* akeys[] = {kCTFontCascadeListAttribute};
+            const void* avals[] = {cascade.ref};
+            CFHolder attrs(CFDictionaryCreate(kCFAllocatorDefault, akeys, avals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+            CFHolder desc(CTFontDescriptorCreateWithAttributes((CFDictionaryRef)attrs.ref));
+            if (CTFontRef localized = CTFontCreateCopyWithAttributes(font, size, nullptr, (CTFontDescriptorRef)desc.ref)) {
+                CFRelease(font);
+                font = localized;
+            }
+        }
+    }
     Font f;
     f.font = font;
+    f.lang = cfLang.ref ? (CFStringRef)CFRetain(cfLang.ref) : nullptr;
     f.metrics.ascent = float(CTFontGetAscent(font));
     f.metrics.descent = float(CTFontGetDescent(font));
     f.metrics.height = f.metrics.ascent + f.metrics.descent + float(CTFontGetLeading(font));
@@ -263,15 +287,27 @@ void CGBackend::delete_font(int font) {
     auto it = fonts_.find(font);
     if (it == fonts_.end()) return;
     if (it->second.font) CFRelease(it->second.font);
+    if (it->second.lang) CFRelease(it->second.lang);
     fonts_.erase(it);
 }
 
 CTLineRef CGBackend::make_line(const Font& f, const std::string& text, CGColorRef color) {
     CFHolder str(cfstr(text));
     if (!str.ref) return nullptr;
-    const void* keys[] = {kCTFontAttributeName, kCTForegroundColorAttributeName};
-    const void* values[] = {f.font, color};
-    CFHolder attrs(CFDictionaryCreate(kCFAllocatorDefault, keys, values, color ? 2 : 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+    const void* keys[3];
+    const void* values[3];
+    CFIndex count = 0;
+    keys[count] = kCTFontAttributeName;
+    values[count++] = f.font;
+    if (color) {
+        keys[count] = kCTForegroundColorAttributeName;
+        values[count++] = color;
+    }
+    if (f.lang) {
+        keys[count] = kCTLanguageAttributeName;
+        values[count++] = f.lang;
+    }
+    CFHolder attrs(CFDictionaryCreate(kCFAllocatorDefault, keys, values, count, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
     CFHolder attributed(CFAttributedStringCreate(kCFAllocatorDefault, (CFStringRef)str.ref, (CFDictionaryRef)attrs.ref));
     return CTLineCreateWithAttributedString((CFAttributedStringRef)attributed.ref);
 }

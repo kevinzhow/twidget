@@ -210,16 +210,22 @@ namespace twlite
 
     int D2DBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, FontMetrics& out)
     {
-        FaceKey key{ families, size, weight, italic, features };
+        return create_font(families, size, weight, italic, features, out, "");
+    }
+
+    int D2DBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, FontMetrics& out, const std::string& lang)
+    {
+        FaceKey key{ families, size, weight, italic, features, lang };
         auto it = m_faces.find(key);
         if (it == m_faces.end())
         {
             std::wstring family = resolve_family(families);
             auto dwriteWeight = DWRITE_FONT_WEIGHT(std::clamp(weight, 1, 999));
             auto style = italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+            std::wstring locale = lang.empty() ? L"en-us" : widen(lang);
 
             auto face = std::make_shared<Face>();
-            if (FAILED(m_dwrite->CreateTextFormat(family.c_str(), m_fonts.get(), dwriteWeight, style, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", face->format.put())))
+            if (FAILED(m_dwrite->CreateTextFormat(family.c_str(), m_fonts.get(), dwriteWeight, style, DWRITE_FONT_STRETCH_NORMAL, size, locale.c_str(), face->format.put())))
             {
                 return 0;
             }

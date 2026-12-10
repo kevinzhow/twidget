@@ -3,6 +3,7 @@
 
 #include "css_length.h"
 #include "web_color.h"
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,7 @@ namespace litehtml
         float       letter_spacing    = 0;
         float       word_spacing      = 0;
         std::string features;
+        std::string lang;
         int         smoothing         = 0;
         float       shadow_x          = 0;
         float       shadow_y          = 0;
@@ -64,6 +66,21 @@ namespace litehtml
             if(!features.empty())
             {
                 out += ":ff=" + features;
+            }
+            if(!lang.empty())
+            {
+                std::string lg;
+                lg.reserve(lang.size());
+                for(unsigned char c : lang)
+                {
+                    if(c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                        continue;
+                    lg.push_back(c == '_' ? '-' : static_cast<char>(std::tolower(c)));
+                }
+                if(!lg.empty())
+                {
+                    out += ":lg=" + lg;
+                }
             }
             if(smoothing != 0)
             {

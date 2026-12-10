@@ -1,6 +1,8 @@
 #include <unordered_map>
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
+#include <string_view>
 
 #include "html.h"
 #include "document.h"
@@ -1244,18 +1246,49 @@ namespace litehtml
             break;
         case _lang_:
             {
-                // The nearest lang attribute decides, as a language range: "ru" matches "ru" and "ru-RU".
-                const char* lang = nullptr;
-                for(element::ptr el = shared_from_this(); el && !lang; el = el->parent())
-                    lang = el->get_attr("lang");
-                if(!lang)
+                auto norm_lang = [](std::string_view raw) {
+                    size_t a = 0, b = raw.size();
+                    auto ws = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+                    while(a < b && ws(static_cast<unsigned char>(raw[a])))
+                        ++a;
+                    while(b > a && ws(static_cast<unsigned char>(raw[b - 1])))
+                        --b;
+                    if(b - a >= 2 && ((raw[a] == '"' && raw[b - 1] == '"') || (raw[a] == '\'' && raw[b - 1] == '\'')))
+                    {
+                        ++a;
+                        --b;
+                        while(a < b && ws(static_cast<unsigned char>(raw[a])))
+                            ++a;
+                        while(b > a && ws(static_cast<unsigned char>(raw[b - 1])))
+                            --b;
+                    }
+                    std::string out;
+                    out.reserve(b - a);
+                    for(size_t i = a; i < b; ++i)
+                    {
+                        unsigned char c = static_cast<unsigned char>(raw[i]);
+                        out.push_back(c == '_' ? '-' : static_cast<char>(std::tolower(c)));
+                    }
+                    return out;
+                };
+                const std::string tag = norm_lang(resolved_lang());
+                if(tag.empty())
+                    return select_no_match;
+                bool   matched = false;
+                size_t start   = 0;
+                while(start <= sel.value.size())
                 {
-                    if(!get_document()->match_lang(sel.value))
-                        return select_no_match;
-                    break;
+                    size_t            comma = sel.value.find(',', start);
+                    const std::string range = norm_lang(std::string_view(sel.value).substr(
+                        start, comma == std::string::npos ? sel.value.size() - start : comma - start));
+                    start                   = comma == std::string::npos ? sel.value.size() + 1 : comma + 1;
+                    if(!range.empty() && (tag == range || tag.compare(0, range.size() + 1, range + "-") == 0))
+                    {
+                        matched = true;
+                        break;
+                    }
                 }
-                const std::string tag = lowcase(lang), range = lowcase(sel.value);
-                if(range.empty() || (tag != range && tag.compare(0, range.size() + 1, range + "-") != 0))
+                if(!matched)
                     return select_no_match;
             }
             break;

@@ -24,6 +24,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <compare>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -152,7 +153,103 @@ std::string normalize_bcp47_lower(std::string s) {
     }
     return s;
 }
+
+std::string primary_language_from_locales(std::string_view locales) {
+    size_t start = 0;
+    while (start < locales.size()) {
+        size_t sep = locales.find_first_of(",;", start);
+        std::string_view tok = locales.substr(start, sep == std::string_view::npos ? locales.size() - start : sep - start);
+        start = sep == std::string_view::npos ? locales.size() : sep + 1;
+        std::string norm = normalize_lang(tok);
+        if (!norm.empty()) return norm;
+    }
+    return {};
+}
 } // namespace
+
+std::string normalize_lang(std::string_view lang) {
+    auto ws = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    size_t a = 0, b = lang.size();
+    while (a < b && ws(static_cast<unsigned char>(lang[a]))) ++a;
+    while (b > a && ws(static_cast<unsigned char>(lang[b - 1]))) --b;
+    if (a == b) return {};
+
+    std::string out;
+    out.reserve(b - a);
+    size_t pos = a;
+    size_t partIndex = 0;
+    bool afterSingleton = false;
+    while (pos < b) {
+        size_t next = pos;
+        while (next < b && lang[next] != '-' && lang[next] != '_') ++next;
+        const size_t len = next - pos;
+        if (len > 0) {
+            if (!out.empty()) out.push_back('-');
+            bool allAlpha = true;
+            for (size_t i = pos; i < next; ++i) {
+                if (!std::isalpha(static_cast<unsigned char>(lang[i]))) {
+                    allAlpha = false;
+                    break;
+                }
+            }
+            for (size_t i = pos; i < next; ++i) {
+                unsigned char c = static_cast<unsigned char>(lang[i]);
+                if (partIndex == 0 || afterSingleton) {
+                    out.push_back(char(std::tolower(c)));
+                } else if (len == 4 && allAlpha) {
+                    out.push_back(i == pos ? char(std::toupper(c)) : char(std::tolower(c)));
+                } else if (len == 2 && allAlpha) {
+                    out.push_back(char(std::toupper(c)));
+                } else {
+                    out.push_back(char(std::tolower(c)));
+                }
+            }
+            if (partIndex > 0 && len == 1) afterSingleton = true;
+            ++partIndex;
+        }
+        pos = next < b ? next + 1 : b;
+    }
+    return out;
+}
+
+TextOptions effective_options(const TextOptions& base, const std::string& elem_lang) {
+    TextOptions eff = base;
+    const std::string norm = normalize_lang(elem_lang);
+    if (!norm.empty()) {
+        eff.language = norm;
+        eff.locales = norm;
+    }
+    return eff;
+}
+
+std::string fontconfig_lang(std::string_view bcp47) {
+    size_t sep = bcp47.find_first_of(",;");
+    const std::string norm = normalize_bcp47_lower(normalize_lang(sep == std::string_view::npos ? bcp47 : bcp47.substr(0, sep)));
+    if (norm.empty()) return {};
+
+    std::vector<std::string_view> subtags;
+    size_t pos = 0;
+    while (pos < norm.size()) {
+        size_t dash = norm.find('-', pos);
+        subtags.push_back(std::string_view(norm).substr(pos, dash == std::string::npos ? norm.size() - pos : dash - pos));
+        pos = dash == std::string::npos ? norm.size() : dash + 1;
+    }
+    if (subtags.empty()) return {};
+
+    const std::string_view primary = subtags[0];
+    if (primary == "zh") {
+        auto has = [&](std::string_view tag) {
+            return std::find(subtags.begin() + 1, subtags.end(), tag) != subtags.end();
+        };
+        if (has("hk") || has("mo")) return "zh-hk";
+        if (has("tw") || has("hant")) return "zh-tw";
+        if (has("cn") || has("sg") || has("hans")) return "zh-cn";
+        return "zh-cn";
+    }
+    if (primary == "ja") return "ja";
+    if (primary == "ko") return "ko";
+    return norm;
+}
 
 std::vector<std::string> apple_generic_families(const std::string& generic, const std::string& language) {
     std::string g = generic;
@@ -187,7 +284,7 @@ std::vector<std::string> apple_generic_families(const std::string& generic, cons
         {"Menlo", "Courier New"},
     };
     static const GenericRow kDefault{
-        {"Times New Roman", "Georgia", "Hiragino Mincho ProN"},
+        {"Times New Roman", "Georgia"},
         {"Helvetica Neue", "Helvetica", "Arial"},
         {"Menlo", "Courier New"},
     };
@@ -238,8 +335,8 @@ std::vector<std::string> apple_fallback_languages(const std::string& language, c
             else if (key == "zh-tw" || key == "zh-hk" || key == "zh-mo") push_unique("zh-Hant");
         }
     };
-    add_list(locales);
     add_list(language);
+    add_list(locales);
     return out;
 }
 
@@ -314,11 +411,41 @@ struct Resolved {
     std::string family;                  // the family name Flutter asks its font manager for
     std::vector<std::string> fallbacks;  // the family of each name in the CSS list
 };
+struct GlyphFallbackKey {
+    uint32_t codepoint_and_emoji = 0;
+    int weight = 400;
+    bool italic = false;
+    Face* face = nullptr;
+    uint64_t options_id = 0;
+    uint64_t fallbacks_hash = 0;
+    auto operator<=>(const GlyphFallbackKey&) const = default;
+};
 // CSS family list + weight + italic + options → primary face and family names
-std::map<std::tuple<std::string, int, bool, int>, Resolved> g_resolved;
-// (codepoint, weight, italic, the font's own face, options) → a face that has it
-std::map<std::tuple<uint32_t, int, bool, Face*, int>, Face*> g_glyphFallback;
+std::map<std::tuple<std::string, int, bool, uint64_t>, Resolved> g_resolved;
+std::map<GlyphFallbackKey, Face*> g_glyphFallback;
 std::vector<Face*> g_faceById;  // FaceInfo::id - 1 → face
+
+uint64_t intern_options(const TextOptions& o) {
+    std::lock_guard l(g_mutex);
+    auto key = std::make_tuple(o.language, o.locales, o.generic_fallback);
+    auto it = std::find(g_options.begin(), g_options.end(), key);
+    const uint64_t id = uint64_t(it - g_options.begin());
+    if (it == g_options.end()) g_options.push_back(std::move(key));
+    return id;
+}
+
+uint64_t hash_fallbacks(const std::vector<std::string>& fallbacks) {
+    uint64_t h = 14695981039346656037ULL;
+    auto mix = [&h](unsigned char b) {
+        h ^= uint64_t(b);
+        h *= 1099511628211ULL;
+    };
+    for (const std::string& fam : fallbacks) {
+        for (unsigned char c : fam) mix(c);
+        mix(0x1Fu);
+    }
+    return h;
+}
 
 std::string lower(std::string s) {
     for (auto& c : s) c = char(std::tolower((unsigned char)c));
@@ -656,7 +783,9 @@ CfRef<CTFontRef> base_ct_font(const std::vector<std::string>& expanded, int weig
     };
     if (CfRef<CTFontRef> font = from_list(expanded)) return font;
     if (CfRef<CTFontRef> font = from_list(apple_generic_families("sans-serif", o.language))) return font;
-    return CfRef<CTFontRef>(CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12.0, nullptr));
+    const std::string primary = !o.language.empty() ? o.language : primary_language_from_locales(o.locales);
+    CfRef<CFStringRef> cfLang = primary.empty() ? CfRef<CFStringRef>{} : cf_string(primary);
+    return CfRef<CTFontRef>(CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12.0, cfLang.get()));
 }
 
 bool match(const std::vector<std::string>& names, int weight, bool italic, const TextOptions& o, Match& out, int32_t codepoint = -1) {
@@ -666,7 +795,9 @@ bool match(const std::vector<std::string>& names, int weight, bool italic, const
             if (best_apple_font(fam, weight, italic, out)) return true;
         for (const std::string& fam : apple_generic_families("sans-serif", o.language))
             if (best_apple_font(fam, weight, italic, out)) return true;
-        CfRef<CTFontRef> ui(CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12.0, nullptr));
+        const std::string primary = !o.language.empty() ? o.language : primary_language_from_locales(o.locales);
+        CfRef<CFStringRef> cfLang = primary.empty() ? CfRef<CFStringRef>{} : cf_string(primary);
+        CfRef<CTFontRef> ui(CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12.0, cfLang.get()));
         if (ui) {
             CfRef<CTFontDescriptorRef> desc(CTFontCopyFontDescriptor(ui.get()));
             if (desc && descriptor_to_match(desc.get(), out)) return true;
@@ -740,7 +871,10 @@ bool match(const std::vector<std::string>& names, int weight, bool italic, const
     }
     CfRef<CFStringRef> str(CFStringCreateWithCharacters(kCFAllocatorDefault, utf16, utf16Len));
     if (str) {
-        CfRef<CTFontRef> fallback(CTFontCreateForString(base.get(), str.get(), CFRangeMake(0, utf16Len)));
+        CfRef<CFStringRef> cfPrimaryLang = langs.empty() ? CfRef<CFStringRef>{} : cf_string(langs.front());
+        CfRef<CTFontRef> fallback(cfPrimaryLang
+                                      ? CTFontCreateForStringWithLanguage(base.get(), str.get(), CFRangeMake(0, utf16Len), cfPrimaryLang.get())
+                                      : CTFontCreateForString(base.get(), str.get(), CFRangeMake(0, utf16Len)));
         if (fallback) {
             CfRef<CTFontDescriptorRef> desc(CTFontCopyFontDescriptor(fallback.get()));
             Match m;
@@ -922,7 +1056,8 @@ bool system_fallback(uint32_t codepoint, bool emoji, int weight, bool italic, co
     if (!api.ok) return false;
     void* matcher = api.create();
     api.style(matcher, uint16_t(std::clamp(weight, 1, 1000)), italic);
-    if (!o.locales.empty()) api.locales(matcher, o.locales.c_str());
+    const std::string& locales = !o.locales.empty() ? o.locales : o.language;
+    if (!locales.empty()) api.locales(matcher, locales.c_str());
     uint32_t run = 0;
     // The list's generic family (serif: the serif CJK fonts), as Skia falls back for a TextStyle with that family.
     const std::string generic = o.generic_fallback && (family == "serif" || family == "monospace") ? family : "sans-serif";
@@ -1010,9 +1145,8 @@ bool match(const std::vector<std::string>& names, int weight, bool italic, const
     for (const std::string& n : names) FcPatternAddString(p, FC_FAMILY, (const FcChar8*)n.c_str());
     FcPatternAddDouble(p, FC_WEIGHT, FcWeightFromOpenTypeDouble(std::clamp(weight, 1, 1000)));
     FcPatternAddInteger(p, FC_SLANT, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
-    // Generic families (serif, sans-serif) and fallbacks prefer fonts for the language, as Chromium does for lang
-    // (Japanese text: "ja").
-    if (!o.language.empty()) FcPatternAddString(p, FC_LANG, (const FcChar8*)o.language.c_str());
+    const std::string fcLang = fontconfig_lang(!o.language.empty() ? o.language : o.locales);
+    if (!fcLang.empty()) FcPatternAddString(p, FC_LANG, (const FcChar8*)fcLang.c_str());
     FcCharSet* cs = nullptr;
     if (codepoint >= 0) {
         cs = FcCharSetCreate();
@@ -1210,9 +1344,11 @@ Face* face_for(const Match& m, int weight, bool italic) {
 }
 
 /// Advance of `cps` in font units of `face`.
-float measure_run(Face* face, const std::vector<uint32_t>& cps, size_t from, size_t to, const std::vector<hb_feature_t>& features) {
+float measure_run(Face* face, const std::vector<uint32_t>& cps, size_t from, size_t to, const std::vector<hb_feature_t>& features,
+                  hb_language_t lang) {
     hb_buffer_t* buf = hb_buffer_create();
     hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(from), int(to - from));
+    if (lang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, lang);
     hb_buffer_guess_segment_properties(buf);
     hb_shape(face->font, buf, features.data(), unsigned(features.size()));
     unsigned n = 0;
@@ -1250,13 +1386,7 @@ double font_setup_ms() {
     return g_setupMs;
 }
 
-TextBackend::TextBackend(TextOptions options) : options_(std::move(options)) {
-    auto key = std::make_tuple(options_.language, options_.locales, options_.generic_fallback);
-    std::lock_guard l(g_mutex);
-    auto it = std::find(g_options.begin(), g_options.end(), key);
-    optionsId_ = int(it - g_options.begin());
-    if (it == g_options.end()) g_options.push_back(key);
-}
+TextBackend::TextBackend(TextOptions options) : options_(std::move(options)) {}
 
 TextBackend::~TextBackend() {
     defaultBookFonts_.reset();
@@ -1276,7 +1406,7 @@ TextBackend::BookFonts::~BookFonts() {
     for (const auto& face : faces_) removed.insert(face.get());
     std::lock_guard l(g_mutex);
     std::erase_if(g_glyphFallback, [&](const auto& entry) {
-        return removed.contains(std::get<3>(entry.first)) || removed.contains(entry.second);
+        return removed.contains(entry.first.face) || removed.contains(entry.second);
     });
     for (auto& face : faces_) {
         g_faceById[size_t(face->info.id - 1)] = nullptr;
@@ -1284,32 +1414,41 @@ TextBackend::BookFonts::~BookFonts() {
     }
 }
 
-int TextBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, twlite::FontMetrics& out) {
-    return create_font(families, size, weight, italic, features, out, defaultBookFonts_.get());
-}
-
-int TextBackend::BookFonts::create_font(const std::string& families, float size, int weight, bool italic,
-                                        const std::string& features, twlite::FontMetrics& out) {
-    return backend_.create_font(families, size, weight, italic, features, out, this);
+int TextBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features,
+                             twlite::FontMetrics& out) {
+    return create_font(families, size, weight, italic, features, out, "", defaultBookFonts_.get());
 }
 
 int TextBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features,
-                             twlite::FontMetrics& out, BookFonts* scope) {
+                             twlite::FontMetrics& out, const std::string& lang) {
+    return create_font(families, size, weight, italic, features, out, lang, defaultBookFonts_.get());
+}
+
+int TextBackend::BookFonts::create_font(const std::string& families, float size, int weight, bool italic,
+                                        const std::string& features, twlite::FontMetrics& out, const std::string& lang) {
+    return backend_.create_font(families, size, weight, italic, features, out, lang, this);
+}
+
+int TextBackend::create_font(const std::string& families, float size, int weight, bool italic, const std::string& features,
+                             twlite::FontMetrics& out, const std::string& lang, BookFonts* scope) {
     auto book = scope ? scope->match(families, weight, italic) : std::vector<Face*>{};
     const bool embedded = !book.empty();
     auto& keys = embedded ? scope->fontKeys_ : fontKeys_;
+    const TextOptions eff = effective_options(options_, lang);
+    const uint64_t effOptionsId = intern_options(eff);
     std::string key;
     if (options_.reuse_fonts) {
         // Asked again in the same scope: the same font, its widths kept.
-        char numbers[64];
-        std::snprintf(numbers, sizeof numbers, "|%g|%d|%d|", double(size), weight, int(italic));
+        char numbers[96];
+        std::snprintf(numbers, sizeof numbers, "|%g|%d|%d|%llu|", double(size), weight, int(italic),
+                      static_cast<unsigned long long>(effOptionsId));
         key = families + numbers + features;
         if (auto known = keys.find(key); known != keys.end()) {
             out = known->second.second;
             return known->second.first;
         }
     }
-    int made = create_font_uncached(families, size, weight, italic, features, out, std::move(book));
+    int made = create_font_uncached(families, size, weight, italic, features, out, eff, effOptionsId, std::move(book));
     if (made && embedded) scope->fontIds_.push_back(made);
     if (made && options_.reuse_fonts) keys.emplace(std::move(key), std::make_pair(made, out));
     return made;
@@ -1339,27 +1478,28 @@ std::vector<Face*> TextBackend::BookFonts::match(const std::string& families, in
 }
 
 int TextBackend::create_font_uncached(const std::string& families, float size, int weight, bool italic, const std::string& features,
-                                      twlite::FontMetrics& out, std::vector<Face*> book) {
+                                      twlite::FontMetrics& out, const TextOptions& eff, uint64_t effOptionsId, std::vector<Face*> book) {
+    const std::string effLang = !eff.language.empty() ? normalize_lang(eff.language) : primary_language_from_locales(eff.locales);
     Face* face = nullptr;
     std::string family;
     std::vector<std::string> fallbacks;
     {
         std::lock_guard l(g_mutex);
         auto t0 = std::chrono::steady_clock::now();
-        auto key = std::make_tuple(families, weight, italic, optionsId_);
+        auto key = std::make_tuple(families, weight, italic, effOptionsId);
         auto it = g_resolved.find(key);
         if (it == g_resolved.end()) {
             std::vector<std::string> names = resolve_families(families);
             Resolved r;
             Match m;
-            if (match(names, weight, italic, options_, m)) {
+            if (match(names, weight, italic, eff, m)) {
                 r.face = face_for(m, weight, italic);
                 r.family = m.family;
             }
             // The real family behind each name: Skia knows no fontconfig aliases.
             for (const std::string& n : names) {
                 Match one;
-                if (match({n}, weight, italic, options_, one) && std::find(r.fallbacks.begin(), r.fallbacks.end(), one.family) == r.fallbacks.end())
+                if (match({n}, weight, italic, eff, one) && std::find(r.fallbacks.begin(), r.fallbacks.end(), one.family) == r.fallbacks.end())
                     r.fallbacks.push_back(one.family);
             }
             it = g_resolved.emplace(key, std::move(r)).first;
@@ -1391,10 +1531,15 @@ int TextBackend::create_font_uncached(const std::string& families, float size, i
     Font& f = fonts_[id];
     f.family = family;
     f.fallbacks = std::move(fallbacks);
+    f.fallbacksHash = hash_fallbacks(f.fallbacks);
     f.size = size;
     f.weight = weight;
     f.italic = italic;
     f.features = features;
+    f.lang = effLang;
+    f.options = eff;
+    f.optionsId = effOptionsId;
+    f.hbLang = effLang.empty() ? HB_LANGUAGE_INVALID : hb_language_from_string(effLang.c_str(), int(effLang.size()));
     f.face = face;
     f.bookFaces = std::move(book);
     f.hbFeatures = new std::vector<hb_feature_t>();
@@ -1476,7 +1621,8 @@ bool extends(uint32_t c) {
 /// when that has it (unless U+FE0E asks for text), as Flutter's own text stack and browsers fall back for emoji, else
 /// to the system's fallback for it; an emoji sequence (U+FE0F, a modifier, a joined sequence, a keycap) goes to the
 /// colour emoji font even when the face has its first character.
-std::vector<Face*> faces_of_text(const TextBackend::Font& f, const std::vector<uint32_t>& cps, const TextOptions& o, int oid) {
+std::vector<Face*> faces_of_text(const TextBackend::Font& f, const std::vector<uint32_t>& cps) {
+    const TextOptions& o = f.options;
     std::vector<Face*> faceOf(cps.size(), f.face);
     for (size_t i = 0; i < cps.size();) {
         size_t j = i + 1;
@@ -1516,7 +1662,7 @@ std::vector<Face*> faces_of_text(const TextBackend::Font& f, const std::vector<u
                     }
             if (!primary || (wantEmoji && sequence)) {
                 std::lock_guard l(g_mutex);
-                auto key = std::make_tuple(base | (wantEmoji ? 0x80000000u : 0), f.weight, f.italic, f.face, oid);
+                GlyphFallbackKey key{base | (wantEmoji ? 0x80000000u : 0), f.weight, f.italic, f.face, f.optionsId, f.fallbacksHash};
                 auto fb = g_glyphFallback.find(key);
                 if (fb == g_glyphFallback.end()) {
                     Match m;
@@ -1565,46 +1711,54 @@ std::vector<Face*> faces_of_text(const TextBackend::Font& f, const std::vector<u
 }
 
 /// Whether OpenType vert gives `cp` another glyph in `face` (it has the character, and a vertical form for it).
-bool has_vertical_glyph(Face* face, uint32_t cp) {
+bool has_vertical_glyph(Face* face, uint32_t cp, hb_language_t lang) {
     static std::mutex m;
-    static std::map<std::pair<int, uint32_t>, bool> known;  // by FaceInfo::id: an id is never given to another face
+    static std::map<std::tuple<int, uint32_t, hb_language_t>, bool> known;  // by FaceInfo::id: an id is never given to another face
     if (!face) return false;
     std::lock_guard l(m);
-    auto it = known.find({face->info.id, cp});
+    const auto key = std::make_tuple(face->info.id, cp, lang);
+    auto it = known.find(key);
     if (it != known.end()) return it->second;
     hb_codepoint_t nominal = 0;
     bool substituted = false;
     if (hb_font_get_nominal_glyph(face->font, cp, &nominal)) {
-        hb_buffer_t* buf = hb_buffer_create();
-        hb_buffer_add_codepoints(buf, &cp, 1, 0, 1);
-        hb_buffer_guess_segment_properties(buf);
-        const hb_feature_t vert{HB_TAG('v', 'e', 'r', 't'), 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END};
-        hb_shape(face->font, buf, &vert, 1);
-        unsigned n = 0;
-        const hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
-        substituted = n > 0 && info[0].codepoint != nominal;
-        hb_buffer_destroy(buf);
+        auto shape_one = [&](uint32_t vertVal) -> hb_codepoint_t {
+            hb_buffer_t* buf = hb_buffer_create();
+            hb_buffer_add_codepoints(buf, &cp, 1, 0, 1);
+            if (lang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, lang);
+            hb_buffer_guess_segment_properties(buf);
+            const hb_feature_t vert{HB_TAG('v', 'e', 'r', 't'), vertVal, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END};
+            hb_shape(face->font, buf, &vert, 1);
+            unsigned n = 0;
+            const hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
+            const hb_codepoint_t glyph = n > 0 ? info[0].codepoint : 0;
+            hb_buffer_destroy(buf);
+            return glyph;
+        };
+        const hb_codepoint_t baseGlyph = lang != HB_LANGUAGE_INVALID ? shape_one(0) : nominal;
+        const hb_codepoint_t vertGlyph = shape_one(1);
+        substituted = vertGlyph != 0 && vertGlyph != baseGlyph;
     }
-    return known.emplace(std::make_pair(face->info.id, cp), substituted).first->second;
+    return known.emplace(key, substituted).first->second;
 }
 
 /// The font's CJK face: the one it draws 一 with (the Japanese font of `serif` on Android, after Noto Serif).
-Face* cjk_face(const TextBackend::Font& f, const TextOptions& o, int oid) {
-    return faces_of_text(f, {0x4E00}, o, oid).front();
+Face* cjk_face(const TextBackend::Font& f) {
+    return faces_of_text(f, {0x4E00}).front();
 }
 
 /// The face each character of `cps` is drawn with in `f`. With vert (upright glyphs of vertical text), a character
 /// its face has no vertical form for takes the CJK face's when that has one: … in Noto Serif (Latin, first in
 /// `serif`) is drawn as Noto Serif CJK's ︙, centred in the column, as a Japanese browser font would draw it.
-std::vector<Face*> faces_of(const TextBackend::Font& f, const std::vector<uint32_t>& cps, const TextOptions& o, int oid) {
-    std::vector<Face*> faceOf = faces_of_text(f, cps, o, oid);
+std::vector<Face*> faces_of(const TextBackend::Font& f, const std::vector<uint32_t>& cps) {
+    std::vector<Face*> faceOf = faces_of_text(f, cps);
     if (!f.vertical) return faceOf;
     Face* cjk = nullptr;
     for (size_t i = 0; i < cps.size(); i++) {
         // Alone in its cluster (nothing extends it), so that a cluster stays in one face.
         if (extends(cps[i]) || (i + 1 < cps.size() && (extends(cps[i + 1]) || cps[i + 1] == 0x200D)) || cps[i] == 0x200D) continue;
-        if (!cjk) cjk = cjk_face(f, o, oid);
-        if (faceOf[i] != cjk && !has_vertical_glyph(faceOf[i], cps[i]) && has_vertical_glyph(cjk, cps[i])) faceOf[i] = cjk;
+        if (!cjk) cjk = cjk_face(f);
+        if (faceOf[i] != cjk && !has_vertical_glyph(faceOf[i], cps[i], f.hbLang) && has_vertical_glyph(cjk, cps[i], f.hbLang)) faceOf[i] = cjk;
     }
     return faceOf;
 }
@@ -1618,12 +1772,12 @@ float TextBackend::text_width(int font, const std::string& text) {
     if (cached != f.widths.end()) return cached->second;
 
     std::vector<uint32_t> cps = utf8(text);
-    std::vector<Face*> faceOf = faces_of(f, cps, options_, optionsId_);
+    std::vector<Face*> faceOf = faces_of(f, cps);
     double w = 0;
     for (size_t i = 0; i < cps.size();) {
         size_t j = i + 1;
         while (j < cps.size() && faceOf[j] == faceOf[i]) j++;
-        w += measure_run(faceOf[i], cps, i, j, *f.hbFeatures) * (f.size / faceOf[i]->upem);
+        w += measure_run(faceOf[i], cps, i, j, *f.hbFeatures, f.hbLang) * (f.size / faceOf[i]->upem);
         i = j;
     }
     float width = float(w);
@@ -1640,7 +1794,7 @@ void TextBackend::text_advances(int font, const std::string& text, std::vector<f
     if (it == fonts_.end() || text.empty()) return;
     Font& f = it->second;
     std::vector<uint32_t> cps = utf8(text);
-    std::vector<Face*> faceOf = faces_of(f, cps, options_, optionsId_);
+    std::vector<Face*> faceOf = faces_of(f, cps);
     std::vector<double> adv(cps.size(), 0.0);  // per character
     std::vector<bool> starts(cps.size(), false);  // a character a cluster starts with
     for (size_t i = 0; i < cps.size();) {
@@ -1652,6 +1806,7 @@ void TextBackend::text_advances(int font, const std::string& text, std::vector<f
         // Context on both sides (HarfBuzz's pre/post context), only the characters of this face shaped; the cluster
         // of each glyph is its first character's index in `cps`.
         hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(i), int(j - i));
+        if (f.hbLang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, f.hbLang);
         hb_buffer_guess_segment_properties(buf);
         hb_shape(face->font, buf, f.hbFeatures->data(), unsigned(f.hbFeatures->size()));
         unsigned n = 0;
@@ -1686,19 +1841,22 @@ bool TextBackend::has_vertical_form(int font, const std::string& text) {
     auto it = fonts_.find(font);
     const std::vector<uint32_t> cps = utf8(text);
     if (it == fonts_.end() || cps.empty()) return false;
-    const std::vector<Face*> faces = faces_of_text(it->second, {cps[0]}, options_, optionsId_);
-    if (has_vertical_glyph(faces.front(), cps[0])) return true;
-    Face* cjk = cjk_face(it->second, options_, optionsId_);
-    return cjk != faces.front() && has_vertical_glyph(cjk, cps[0]);
+    const Font& f = it->second;
+    const std::vector<Face*> faces = faces_of_text(f, {cps[0]});
+    if (has_vertical_glyph(faces.front(), cps[0], f.hbLang)) return true;
+    Face* cjk = cjk_face(f);
+    return cjk != faces.front() && has_vertical_glyph(cjk, cps[0], f.hbLang);
 }
 
 bool TextBackend::has_half_width_form(int font, const std::string& text, bool vertical) {
+    const Font* f = this->font(font);
     const std::vector<Segment> faces = segments(font, text);
     const std::vector<uint32_t> cps = utf8(text);
-    if (faces.empty() || !faces.front().face || cps.empty()) return false;
+    if (!f || faces.empty() || !faces.front().face || cps.empty()) return false;
     auto advance = [&](bool half) {
         hb_buffer_t* buf = hb_buffer_create();
         hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), 0, int(cps.size()));
+        if (f->hbLang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, f->hbLang);
         hb_buffer_guess_segment_properties(buf);
         if (vertical) hb_buffer_set_direction(buf, HB_DIRECTION_TTB);
         const hb_feature_t features[] = {
@@ -1722,7 +1880,7 @@ std::vector<TextBackend::Segment> TextBackend::segments(int font, const std::str
     auto it = fonts_.find(font);
     if (it == fonts_.end() || text.empty()) return out;
     std::vector<uint32_t> cps = utf8(text);
-    std::vector<Face*> faceOf = faces_of(it->second, cps, options_, optionsId_);
+    std::vector<Face*> faceOf = faces_of(it->second, cps);
     for (size_t i = 0; i < cps.size(); i++) {
         int units = cps[i] >= 0x10000 ? 2 : 1;
         if (!out.empty() && out.back().face == faceOf[i]) out.back().utf16 += units;
@@ -1740,9 +1898,18 @@ bool TextBackend::ideographic_center(int font, const std::string& text, float& c
     const Face* face = dominant != faces.end() && dominant->face ? dominant->face : f->face;
     if (!face) return false;
 
+    hb_tag_t langTags[HB_OT_MAX_TAGS_PER_LANGUAGE];
+    unsigned langCount = 0;
+    if (f->hbLang != HB_LANGUAGE_INVALID) {
+        langCount = HB_OT_MAX_TAGS_PER_LANGUAGE;
+        hb_ot_tags_from_script_and_language(HB_SCRIPT_HAN, f->hbLang, nullptr, nullptr, &langCount, langTags);
+    }
     auto baseline = [&](hb_ot_layout_baseline_tag_t tag, hb_position_t& value) {
-        for (const hb_tag_t script : {HB_TAG('h','a','n','i'), HB_TAG('k','a','n','a'), HB_OT_TAG_DEFAULT_SCRIPT})
+        for (const hb_tag_t script : {HB_TAG('h','a','n','i'), HB_TAG('k','a','n','a'), HB_OT_TAG_DEFAULT_SCRIPT}) {
+            for (unsigned li = 0; li < langCount; li++)
+                if (hb_ot_layout_get_baseline(face->font, tag, HB_DIRECTION_LTR, script, langTags[li], &value)) return true;
             if (hb_ot_layout_get_baseline(face->font, tag, HB_DIRECTION_LTR, script, HB_TAG_NONE, &value)) return true;
+        }
         return false;
     };
     hb_position_t bottom = 0, top = 0;
@@ -1922,7 +2089,7 @@ std::vector<TextBackend::GlyphRun> TextBackend::shape(int font, const std::strin
     if (it == fonts_.end() || text.empty()) return out;
     Font& f = it->second;
     std::vector<uint32_t> cps = utf8(text);
-    std::vector<Face*> faceOf = faces_of(f, cps, options_, optionsId_);
+    std::vector<Face*> faceOf = faces_of(f, cps);
     double pen = 0;
     for (size_t i = 0; i < cps.size();) {
         size_t j = i + 1;
@@ -1931,6 +2098,7 @@ std::vector<TextBackend::GlyphRun> TextBackend::shape(int font, const std::strin
         float k = f.size / face->upem;
         hb_buffer_t* buf = hb_buffer_create();
         hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(i), int(j - i));
+        if (f.hbLang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, f.hbLang);
         hb_buffer_guess_segment_properties(buf);
         hb_shape(face->font, buf, f.hbFeatures->data(), unsigned(f.hbFeatures->size()));
         unsigned n = 0;

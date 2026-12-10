@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <list>
@@ -1521,6 +1522,19 @@ static std::shared_ptr<SharedFont> AcquireSharedFont(const lh::font_description&
         key += "|w" + std::to_string(descr.word_spacing);
     if(!descr.features.empty())
         key += "|f" + descr.features;
+    if(!descr.lang.empty())
+    {
+        std::string lg;
+        lg.reserve(descr.lang.size());
+        for(unsigned char c : descr.lang)
+        {
+            if(c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                continue;
+            lg.push_back(c == '_' ? '-' : static_cast<char>(std::tolower(c)));
+        }
+        if(!lg.empty())
+            key += "|l" + lg;
+    }
 
     {
         std::lock_guard<std::mutex> lock(gFontCacheMutex);
@@ -1531,18 +1545,51 @@ static std::shared_ptr<SharedFont> AcquireSharedFont(const lh::font_description&
 
     NSFont* nsfont = ResolveFont(descr.family, size, descr.weight, italic);
 
-    auto sf            = std::make_shared<SharedFont>();
-    sf->font           = descr.features.empty() ? (CTFontRef)CFBridgingRetain(nsfont) : CreateFeatureFont(nsfont, descr.features);
-    sf->kern           = descr.letter_spacing;
-    CFNumberRef kern   = CFNumberCreate(nullptr, kCFNumberCGFloatType, &sf->kern);
-    const void* keys[] = {kCTFontAttributeName, kCTKernAttributeName};
-    const void* vals[] = {sf->font, kern};
-    sf->attrs = CFDictionaryCreate(nullptr, keys, vals, sf->kern != 0 ? 2 : 1, &kCFTypeDictionaryKeyCallBacks,
+    auto sf          = std::make_shared<SharedFont>();
+    sf->font         = descr.features.empty() ? (CTFontRef)CFBridgingRetain(nsfont) : CreateFeatureFont(nsfont, descr.features);
+    sf->kern         = descr.letter_spacing;
+    CFNumberRef kern = CFNumberCreate(nullptr, kCFNumberCGFloatType, &sf->kern);
+    CFStringRef cfLang = descr.lang.empty()
+        ? nullptr
+        : CFStringCreateWithCString(kCFAllocatorDefault, descr.lang.c_str(), kCFStringEncodingUTF8);
+    const void* keys[3];
+    const void* vals[3];
+    CFIndex     nKeys = 0;
+    keys[nKeys]       = kCTFontAttributeName;
+    vals[nKeys++]     = sf->font;
+    if(sf->kern != 0)
+    {
+        keys[nKeys]   = kCTKernAttributeName;
+        vals[nKeys++] = kern;
+    }
+    if(cfLang)
+    {
+        keys[nKeys]   = kCTLanguageAttributeName;
+        vals[nKeys++] = cfLang;
+    }
+    sf->attrs = CFDictionaryCreate(nullptr, keys, vals, nKeys, &kCFTypeDictionaryKeyCallBacks,
                                    &kCFTypeDictionaryValueCallBacks);
-    const void* drawKeys[] = {kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName};
-    const void* drawVals[] = {sf->font, kCFBooleanTrue, kern};
-    sf->drawAttrs = CFDictionaryCreate(nullptr, drawKeys, drawVals, sf->kern != 0 ? 3 : 2, &kCFTypeDictionaryKeyCallBacks,
+    const void* drawKeys[4];
+    const void* drawVals[4];
+    CFIndex     nDrawKeys = 0;
+    drawKeys[nDrawKeys]   = kCTFontAttributeName;
+    drawVals[nDrawKeys++] = sf->font;
+    drawKeys[nDrawKeys]   = kCTForegroundColorFromContextAttributeName;
+    drawVals[nDrawKeys++] = kCFBooleanTrue;
+    if(sf->kern != 0)
+    {
+        drawKeys[nDrawKeys]   = kCTKernAttributeName;
+        drawVals[nDrawKeys++] = kern;
+    }
+    if(cfLang)
+    {
+        drawKeys[nDrawKeys]   = kCTLanguageAttributeName;
+        drawVals[nDrawKeys++] = cfLang;
+    }
+    sf->drawAttrs = CFDictionaryCreate(nullptr, drawKeys, drawVals, nDrawKeys, &kCFTypeDictionaryKeyCallBacks,
                                        &kCFTypeDictionaryValueCallBacks);
+    if(cfLang)
+        CFRelease(cfLang);
     CFRelease(kern);
     if(descr.word_spacing != 0)
     {

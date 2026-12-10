@@ -680,6 +680,7 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
     descr.letter_spacing       = m_letter_spacing.val();
     descr.word_spacing         = m_word_spacing.val();
     descr.features             = merge_font_features(m_font_variant_numeric, m_font_feature_settings);
+    descr.lang                 = el ? el->resolved_lang() : std::string();
     descr.smoothing            = m_font_smoothing;
     if(!m_text_shadows.empty() && !m_text_shadows.front().inset)
     {

@@ -555,10 +555,6 @@ namespace litehtml
         m_tabular_elements.push_back(el);
     }
 
-    inline bool document::match_lang(const std::string& lang)
-    {
-        return lang == m_lang || lang == m_culture;
-    }
 } // namespace litehtml
 
 #endif // LITEHTML_DOCUMENT_H
