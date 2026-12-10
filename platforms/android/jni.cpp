@@ -104,7 +104,8 @@ public:
     JniBackend(JNIEnv* env, jobject backend) {
         backend_ = env->NewGlobalRef(backend);
         jclass cls = env->GetObjectClass(backend);
-        create_font_ = env->GetMethodID(cls, "createFont", "(Ljava/lang/String;FIZLjava/lang/String;)[F");
+        create_font_lang_ = optional_method(env, cls, "createFont", "(Ljava/lang/String;FIZLjava/lang/String;Ljava/lang/String;)[F");
+        create_font_ = create_font_lang_ ? nullptr : env->GetMethodID(cls, "createFont", "(Ljava/lang/String;FIZLjava/lang/String;)[F");
         delete_font_ = env->GetMethodID(cls, "deleteFont", "(I)V");
         text_width_ = env->GetMethodID(cls, "textWidth", "(ILjava/lang/String;)F");
         load_image_ = env->GetMethodID(cls, "loadImage", "(ILjava/lang/String;)[F");
@@ -119,6 +120,9 @@ public:
     }
 
     int create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, twlite::FontMetrics& out) override {
+        return create_font(families, size, weight, italic, features, out, "");
+    }
+    int create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, twlite::FontMetrics& out, const std::string& lang) override {
         JNIEnv* env = g_env;
         if (!env) return 0;
         jstring fam = new_string(env, families);
@@ -133,7 +137,14 @@ public:
             start = end + 1;
         }
         jstring feat = new_string(env, css);
-        auto arr = (jfloatArray)env->CallObjectMethod(backend_, create_font_, fam, (jfloat)size, (jint)weight, (jboolean)italic, feat);
+        jfloatArray arr = nullptr;
+        if (create_font_lang_) {
+            jstring jlang = new_string(env, lang);
+            arr = (jfloatArray)env->CallObjectMethod(backend_, create_font_lang_, fam, (jfloat)size, (jint)weight, (jboolean)italic, feat, jlang);
+            env->DeleteLocalRef(jlang);
+        } else {
+            arr = (jfloatArray)env->CallObjectMethod(backend_, create_font_, fam, (jfloat)size, (jint)weight, (jboolean)italic, feat);
+        }
         env->DeleteLocalRef(fam);
         env->DeleteLocalRef(feat);
         if (clear_exception(env) || !arr) return 0;
@@ -217,7 +228,7 @@ private:
     }
 
     jobject backend_;
-    jmethodID create_font_, delete_font_, text_width_, load_image_;
+    jmethodID create_font_lang_ = nullptr, create_font_ = nullptr, delete_font_, text_width_, load_image_;
     jmethodID canvas_run_ = nullptr, canvas_read_ = nullptr, canvas_release_ = nullptr;
 };
 

@@ -79,6 +79,7 @@ namespace {
 
 class JsBackend : public twlite::Backend {
 public:
+    using twlite::Backend::create_font;
     explicit JsBackend(int id) : id_(id) {}
     int create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, twlite::FontMetrics& out) override {
         float m[5] = {0, 0, 0, 0, 0};

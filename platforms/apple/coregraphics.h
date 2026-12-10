@@ -23,6 +23,7 @@ public:
     ~CGBackend() override;
 
     int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features, FontMetrics& out) override;
+    int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features, FontMetrics& out, const std::string& lang) override;
     void delete_font(int font) override;
     float text_width(int font, const std::string& text) override;
     bool load_image(int id, const std::string& url, float& w, float& h) override;
@@ -42,6 +43,7 @@ public:
 private:
     struct Font {
         CTFontRef font = nullptr;
+        CFStringRef lang = nullptr;
         FontMetrics metrics;
     };
     /// A canvas bitmap: premultiplied RGBA8, its context y-down in canvas px.

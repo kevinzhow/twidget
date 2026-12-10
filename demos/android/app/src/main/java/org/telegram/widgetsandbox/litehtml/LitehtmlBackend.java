@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.os.LocaleList;
 import android.util.Base64;
 import android.util.SparseArray;
 
@@ -64,11 +65,22 @@ public final class LitehtmlBackend {
      * in font-feature-settings syntax, empty for the font's defaults.
      */
     public float[] createFont(String families, float sizePx, int weight, boolean italic, String features) {
+        return createFont(families, sizePx, weight, italic, features, "");
+    }
+
+    public float[] createFont(String families, float sizePx, int weight, boolean italic, String features, String lang) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         paint.setTextSize(sizePx);
         paint.setTypeface(typeface(families, weight, italic));
         if (!features.isEmpty()) {
             paint.setFontFeatureSettings(features);
+        }
+        if (lang != null && !lang.isEmpty()) {
+            if (Build.VERSION.SDK_INT >= 24) {
+                paint.setTextLocales(LocaleList.forLanguageTags(lang));
+            } else {
+                paint.setTextLocale(Locale.forLanguageTag(lang));
+            }
         }
         Paint.FontMetrics fm = paint.getFontMetrics();
         int id = ++nextFont;

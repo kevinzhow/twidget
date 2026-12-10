@@ -29,6 +29,7 @@ void check(bool ok, const std::string& what) {
 }
 
 struct StubBackend : Backend {
+    using Backend::create_font;
     int next = 0;
     std::vector<std::vector<CanvasOp>> runs;
     int create_font(const std::string&, float size, int, bool, const std::string&, FontMetrics& out) override {
@@ -2494,6 +2495,7 @@ int main() {
 
         // font-variant-numeric and font-feature-settings reach the backend as one feature list.
         struct Features : StubBackend {
+            using StubBackend::create_font;
             std::set<std::string> asked;
             int create_font(const std::string& families, float size, int weight, bool italic, const std::string& features, FontMetrics& out) override {
                 asked.insert(features);
@@ -2514,6 +2516,7 @@ int main() {
 
         // Canvas baselines: top, middle and bottom on the em box, hanging and ideographic on the font.
         struct EmBox : StubBackend {
+            using StubBackend::create_font;
             int create_font(const std::string&, float size, int, bool, const std::string&, FontMetrics& out) override {
                 out.ascent = size * 0.9f;
                 out.descent = size * 0.3f;
