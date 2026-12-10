@@ -14,11 +14,13 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 struct hb_font_t;
 struct hb_feature_t;
+typedef const struct hb_language_impl_t* hb_language_t;
 
 namespace twtext {
 
@@ -120,6 +122,14 @@ struct TextOptions {
     bool reuse_fonts = false;
 };
 
+/// Canonicalizes a BCP-47 language tag (trims ASCII whitespace, '_' -> '-', canonical subtag casing).
+std::string normalize_lang(std::string_view lang);
+/// Effective TextOptions when an element declares `elem_lang`: non-empty `elem_lang` overrides both `language` and
+/// `locales` so a book-wide default never masks an element's own language.
+TextOptions effective_options(const TextOptions& base, const std::string& elem_lang);
+/// Maps a BCP-47 language tag to the Fontconfig FC_LANG tag expected by CJK .orth tables (e.g. zh-Hans -> zh-cn).
+std::string fontconfig_lang(std::string_view bcp47);
+
 /// Milliseconds spent in the font matcher and face setup so far, every backend (diagnostics).
 double font_setup_ms();
 
@@ -137,7 +147,7 @@ public:
 
         bool add(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes);
         int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features,
-                        twlite::FontMetrics& out);
+                        twlite::FontMetrics& out, const std::string& lang = "");
 
     private:
         friend class TextBackend;
@@ -167,6 +177,11 @@ public:
         int weight = 400;
         bool italic = false;
         std::string features;
+        std::string lang;
+        TextOptions options;
+        uint64_t optionsId = 0;
+        uint64_t fallbacksHash = 0;
+        hb_language_t hbLang = nullptr;
         Face* face = nullptr;
         std::vector<Face*> bookFaces;        // the book's faces named by the list, in its order, before the system's
         std::vector<hb_feature_t>* hbFeatures = nullptr;
@@ -185,7 +200,10 @@ public:
     TextBackend(const TextBackend&) = delete;
     TextBackend& operator=(const TextBackend&) = delete;
 
-    int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features, twlite::FontMetrics& out) override;
+    int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features,
+                    twlite::FontMetrics& out) override;
+    int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features,
+                    twlite::FontMetrics& out, const std::string& lang) override;
     void delete_font(int font) override;
     float text_width(int font, const std::string& text) override;
     /// `text` shaped as one run in `font`, split by face as text_width splits it: `prefix[b]` is the advance before
@@ -230,15 +248,14 @@ public:
 
 private:
     TextOptions options_;
-    int optionsId_ = 0;  // the caches' key for options_
     int64_t fontsVersion_ = 0;
     std::map<int, Font> fonts_;
     std::map<std::string, std::pair<int, twlite::FontMetrics>> fontKeys_;
     std::unique_ptr<BookFonts> defaultBookFonts_;
     int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features,
-                    twlite::FontMetrics& out, BookFonts* scope);
+                    twlite::FontMetrics& out, const std::string& lang, BookFonts* scope);
     int create_font_uncached(const std::string& families, float size_px, int weight, bool italic, const std::string& features,
-                             twlite::FontMetrics& out, std::vector<Face*> bookFaces);
+                             twlite::FontMetrics& out, const TextOptions& eff, uint64_t effOptionsId, std::vector<Face*> bookFaces);
     int nextFont_ = 0;
 };
 
