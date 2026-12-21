@@ -1126,8 +1126,9 @@ bool match(const std::vector<std::string>& names, int weight, bool italic, const
 #elif defined(__OHOS__)
 // HarmonyOS: no fontconfig. The system's fonts come from the text engine's font descriptors (every system font: its
 // file, family, weight and style), the generic families, their aliases and the fallback list (a family per language)
-// from its font configuration: what Flutter's font manager on HarmonyOS reads too. A codepoint the list's fonts lack
-// goes down the fallback list, the families for the text's language first.
+// from its font configuration: what Flutter's font manager on HarmonyOS reads too; plus the serif CJK collection the
+// system ships but does not list (system_fonts). A codepoint the list's fonts lack goes down the fallback list, the
+// families for the text's language first.
 
 Face* face_for(const Match& m, int weight, bool italic);
 
@@ -1175,6 +1176,30 @@ const SystemFonts& system_fonts() {
             family.fonts.push_back(std::move(f));
         }
         if (all) OH_Drawing_DestroyFontDescriptors(all, n);
+        // The serif CJK collection: HarmonyOS 7 (API 26) ships /system/fonts/NotoSerifCJK-Regular.ttc (Noto Serif CJK JP,
+        // KR, SC, TC, HK), but neither the descriptors above, the font paths by type nor the configuration list it, so
+        // serif Japanese found no serif counterpart in match() and fell back to Noto Sans CJK JP. Its faces come from
+        // the file, each under its name table's family; a family the system lists keeps the system's fonts.
+        for (const char* file : {"/system/fonts/NotoSerifCJK-Regular.ttc"}) {
+            hb_blob_t* blob = hb_blob_create_from_file_or_fail(file);
+            std::map<std::string, SystemFamily> found;
+            for (unsigned i = 0, count = blob ? hb_face_count(blob) : 0; i < count; i++) {
+                hb_face_t* face = hb_face_create(blob, i);
+                std::string name = hb_face_ot_name(face, HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY);
+                if (name.empty()) name = hb_face_ot_name(face, HB_OT_NAME_ID_FONT_FAMILY);
+                if (!name.empty() && !out.families.count(lower(name))) {
+                    hb_font_t* font = hb_font_create(face);
+                    SystemFamily& family = found[lower(name)];
+                    family.name = name;
+                    family.fonts.push_back({file, int(i), int(hb_style_get_value(font, HB_STYLE_TAG_WEIGHT)),
+                                            hb_style_get_value(font, HB_STYLE_TAG_ITALIC) > 0});
+                    hb_font_destroy(font);
+                }
+                hb_face_destroy(face);
+            }
+            hb_blob_destroy(blob);
+            out.families.merge(found);
+        }
         OH_Drawing_FontConfigInfoErrorCode error;
         if (OH_Drawing_FontConfigInfo* config = OH_Drawing_GetSystemFontConfigInfo(&error)) {
             for (size_t i = 0; i < config->fontGenericInfoSize; i++) {
