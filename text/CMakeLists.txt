@@ -1,10 +1,11 @@
 # twidget::text (twidget_text, namespace twtext): fonts and text measurement behind TwidgetCore's Backend, shared by
 # twidget_flutter's cards and hosts that lay out documents of their own (an EPUB reader). HarfBuzz for shaping and the
 # font tables; the system's font matcher: fontconfig on Linux, on Android the NDK's (AFontMatcher, looked up at run
-# time) and /system/etc/fonts.xml.
+# time) and /system/etc/fonts.xml, on HarmonyOS the text engine's font descriptors and font configuration
+# (native_drawing).
 #
-# HarfBuzz: on Android (or with TWIDGET_TEXT_BUNDLED_HARFBUZZ) built from source, from a checkout given in
-# TWIDGET_TEXT_HARFBUZZ (a CMake or environment variable) or the pinned release fetched; elsewhere the system's
+# HarfBuzz: on Android and HarmonyOS (or with TWIDGET_TEXT_BUNDLED_HARFBUZZ) built from source, from a checkout given
+# in TWIDGET_TEXT_HARFBUZZ (a CMake or environment variable) or the pinned release fetched; elsewhere the system's
 # (pkg-config). No FreeType: metrics come from the font tables.
 #
 # Glyph outlines for GPU text (encode_glyph_outline): HarfBuzz's hb-gpu (14.2 and later), built with the bundled
@@ -26,7 +27,7 @@ set(TWIDGET_TEXT_HARFBUZZ_VERSION 15.1.0)
 set(TWIDGET_TEXT_HARFBUZZ_SHA256 "0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d" CACHE STRING "SHA-256 of the HarfBuzz release tarball fetched when no checkout is given")
 option(TWIDGET_TEXT_BUNDLED_HARFBUZZ "Build HarfBuzz from source on desktop too" OFF)
 
-if(ANDROID OR TWIDGET_TEXT_BUNDLED_HARFBUZZ)
+if(ANDROID OR OHOS OR TWIDGET_TEXT_BUNDLED_HARFBUZZ)
     if(NOT TWIDGET_TEXT_HARFBUZZ AND DEFINED ENV{TWIDGET_TEXT_HARFBUZZ})
         set(TWIDGET_TEXT_HARFBUZZ "$ENV{TWIDGET_TEXT_HARFBUZZ}")
     endif()
@@ -76,6 +77,8 @@ if(ANDROID OR TWIDGET_TEXT_BUNDLED_HARFBUZZ)
     add_library(twt_system INTERFACE)
     if(ANDROID)
         target_link_libraries(twt_system INTERFACE tw_harfbuzz android log z dl)
+    elseif(OHOS)
+        target_link_libraries(twt_system INTERFACE tw_harfbuzz native_drawing z)
     else()
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(TWT_FC REQUIRED IMPORTED_TARGET fontconfig zlib)
