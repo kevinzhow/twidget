@@ -37,7 +37,8 @@ namespace litehtml
     /// Text selection over a laid-out document, horizontal or vertical-rl (a reader's selection, not a widget's:
     /// TwidgetCore keeps its own for user-select in widgets). Points and rectangles are page coordinates, as
     /// document::draw paints at (0, 0). Ruby annotations are left out: a point never lands in one, the
-    /// highlight and the text skip them, as Chromium copies base text.
+    /// highlight and the text skip them, as Chromium copies base text. Generated content (::before, ::after) is
+    /// left out the same way: it is painted but is no text of the document.
     class text_selection
     {
       public:

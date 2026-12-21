@@ -143,12 +143,42 @@ void whitespace_between_runs() {
     check(bands.size() == 1, "vertical: whitespace keeps the neighbouring fallback band's centre");
 }
 
+// A label set by ::after (and a mark by ::before) is painted but is not in the runs, the text or a sentence.
+void generated_content_is_not_text(bool vertical) {
+    Stub c;
+    const std::string mode = vertical ? "vertical" : "horizontal";
+    const auto doc = document::createFromString(
+        "<html style=\"writing-mode:" + std::string(vertical ? "vertical-rl" : "horizontal-tb") +
+        "\"><head><style>.t::after{content:\"AI \xE7\x94\x9F\xE6\x88\x90\"}.t::before{content:\"*\"}</style></head>"
+        "<body style=\"margin:0;font-size:16px;line-height:20px\"><p class=\"t\" style=\"margin:0\">"
+        "\xE3\x81\x82\xE3\x81\x84\xE3\x80\x82</p><p style=\"margin:0\">\xE3\x81\x86</p></body></html>", &c);
+    doc->render(300);
+    doc->draw(0, 0, 0, nullptr);
+    bool painted = false;
+    for (const auto& d : c.drawn) painted = painted || d.text == "AI";
+    check(painted, mode + ": the ::after label is painted");
+    text_selection ts(*doc);
+    std::string all;
+    for (const auto& r : ts.runs()) all += r.shown;
+    check(all == "\xE3\x81\x82\xE3\x81\x84\xE3\x80\x82\xE3\x81\x86", mode + ": the runs hold the document's text alone (" + all + ")");
+    const auto& runs = ts.runs();
+    if (runs.empty()) return;
+    const std::string copied = ts.text({runs.front().text, 0}, {runs.back().text, runs.back().offset + runs.back().shown.size()});
+    check(copied.find("AI") == std::string::npos && copied.find('*') == std::string::npos,
+          mode + ": the text across the label leaves it out (" + copied + ")");
+    text_position s0, s1;
+    check(ts.sentence({runs.front().text, 0}, s0, s1) && ts.text(s0, s1) == "\xE3\x81\x82\xE3\x81\x84\xE3\x80\x82",
+          mode + ": the sentence ends before the label");
+}
+
 } // namespace
 
 int main() {
     centered_bands(false);
     centered_bands(true);
     whitespace_between_runs();
+    generated_content_is_not_text(false);
+    generated_content_is_not_text(true);
     const std::string sentence2 = "\xE3\x81\x88\xE3\x81\x8A\xE3\x80\x82";  // えお。
     const std::string base = "\xE3\x81\x82\xE3\x81\x84\xE6\xBC\xA2\xE3\x81\x86\xE3\x80\x82";  // あい漢う。
     {

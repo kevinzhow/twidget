@@ -25,7 +25,9 @@ namespace litehtml
         std::function<void(const element::ptr&, int, bool)> walk = [&](const element::ptr& el, int block, bool annotation) {
             if(!el->is_text())
             {
-                if(el->css().get_display() == display_none)
+                // Nor is generated content (::before / ::after) text of the document: browsers do not select or
+                // copy it either.
+                if(el->css().get_display() == display_none || el->tag() == __tag_before_ || el->tag() == __tag_after_)
                     return;
                 // An annotation flows in its own block box but belongs to its base's paragraph.
                 if(el->tag() == _rt_)
