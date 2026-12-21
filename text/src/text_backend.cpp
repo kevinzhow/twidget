@@ -9,6 +9,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#elif defined(__OHOS__)
+#include <native_drawing/drawing_text_font_descriptor.h>
+#include <native_drawing/drawing_text_typography.h>
 #else
 #include <fontconfig/fontconfig.h>
 #endif
@@ -1120,6 +1123,162 @@ bool match(const std::vector<std::string>& names, int weight, bool italic, const
     // Else the system's fallback chain (the unnamed families, by script and language).
     return system_fallback(uint32_t(codepoint), false, weight, italic, generic_family(names), o, out);
 }
+#elif defined(__OHOS__)
+// HarmonyOS: no fontconfig. The system's fonts come from the text engine's font descriptors (every system font: its
+// file, family, weight and style), the generic families, their aliases and the fallback list (a family per language)
+// from its font configuration: what Flutter's font manager on HarmonyOS reads too. A codepoint the list's fonts lack
+// goes down the fallback list, the families for the text's language first.
+
+Face* face_for(const Match& m, int weight, bool italic);
+
+struct SystemFont {
+    std::string file;
+    int index = 0;
+    int weight = 400;
+    bool italic = false;
+};
+struct SystemFamily {
+    std::string name;
+    std::vector<SystemFont> fonts;
+    int weight = 0;  // an alias's fixed weight
+};
+struct SystemFonts {
+    std::map<std::string, SystemFamily> families;                // by lower-case name, with the aliases
+    std::vector<std::pair<std::string, std::string>> fallbacks;  // (language as fontconfig_lang gives it, family)
+};
+
+const SystemFonts& system_fonts() {
+    static const SystemFonts fonts = [] {
+        SystemFonts out;
+        OH_Drawing_FontDescriptor* any = OH_Drawing_CreateFontDescriptor();
+        size_t n = 0;
+        OH_Drawing_FontDescriptor* all = OH_Drawing_MatchFontDescriptors(any, &n);
+        OH_Drawing_DestroyFontDescriptor(any);
+        for (size_t i = 0; i < n; i++) {
+            const OH_Drawing_FontDescriptor& d = all[i];
+            if (!d.path || !*d.path || !d.fontFamily || !*d.fontFamily) continue;
+            SystemFont f;
+            f.file = d.path;
+            f.weight = d.weight > 0 ? d.weight : 400;
+            f.italic = d.italic != 0;
+            // A collection's face by its names (the descriptor gives the file only).
+            hb_blob_t* blob = hb_blob_create_from_file(d.path);
+            if (hb_face_count(blob) > 1) {
+                unsigned size = 0;
+                const char* data = hb_blob_get_data(blob, &size);
+                f.index = find_ttc_face_index(reinterpret_cast<const uint8_t*>(data), size, d.postScriptName ? d.postScriptName : "",
+                                              d.fullName ? d.fullName : "");
+            }
+            hb_blob_destroy(blob);
+            SystemFamily& family = out.families[lower(d.fontFamily)];
+            family.name = d.fontFamily;
+            family.fonts.push_back(std::move(f));
+        }
+        if (all) OH_Drawing_DestroyFontDescriptors(all, n);
+        OH_Drawing_FontConfigInfoErrorCode error;
+        if (OH_Drawing_FontConfigInfo* config = OH_Drawing_GetSystemFontConfigInfo(&error)) {
+            for (size_t i = 0; i < config->fontGenericInfoSize; i++) {
+                const OH_Drawing_FontGenericInfo& g = config->fontGenericInfoSet[i];
+                auto target = g.familyName ? out.families.find(lower(g.familyName)) : out.families.end();
+                if (target == out.families.end()) continue;
+                // The first generic family is the system's default: sans-serif unless the configuration names one.
+                if (!out.families.count("sans-serif")) out.families["sans-serif"] = target->second;
+                for (size_t j = 0; j < g.aliasInfoSize; j++) {
+                    const OH_Drawing_FontAliasInfo& a = g.aliasInfoSet[j];
+                    if (!a.familyName || !*a.familyName || out.families.count(lower(a.familyName))) continue;
+                    SystemFamily alias = target->second;
+                    alias.name = a.familyName;
+                    alias.weight = a.weight;
+                    out.families[lower(a.familyName)] = std::move(alias);
+                }
+            }
+            for (size_t i = 0; i < config->fallbackGroupSize; i++) {
+                const OH_Drawing_FontFallbackGroup& group = config->fallbackGroupSet[i];
+                for (size_t j = 0; j < group.fallbackInfoSize; j++) {
+                    const OH_Drawing_FontFallbackInfo& f = group.fallbackInfoSet[j];
+                    if (f.familyName && *f.familyName) out.fallbacks.emplace_back(fontconfig_lang(f.language ? f.language : ""), f.familyName);
+                }
+            }
+            OH_Drawing_DestroySystemFontConfigInfo(config);
+        }
+        return out;
+    }();
+    return fonts;
+}
+
+/// The family's font closest to the weight and style: the style first, then the weight (the first of equals).
+bool best_font(const std::string& name, int weight, bool italic, Match& out) {
+    auto& families = system_fonts().families;
+    auto it = families.find(lower(name));
+    if (it == families.end() || it->second.fonts.empty()) return false;
+    const SystemFamily& family = it->second;
+    if (family.weight > 0) weight = family.weight;
+    const SystemFont* best = nullptr;
+    int bestScore = 0;
+    for (const SystemFont& f : family.fonts) {
+        int score = std::abs(f.weight - weight) + (f.italic != italic ? 10000 : 0);
+        if (!best || score < bestScore) best = &f, bestScore = score;
+    }
+    out.file = best->file;
+    out.index = best->index;
+    out.family = family.name;
+    out.axes.clear();
+    return true;
+}
+
+/// The system's name for `name` if it has such a family, else "".
+std::string known_family(const std::string& name) {
+    auto& families = system_fonts().families;
+    auto it = families.find(lower(name));
+    return it == families.end() || it->second.fonts.empty() ? std::string() : it->second.name;
+}
+
+bool has_glyph(const Match& m, uint32_t codepoint, int weight, bool italic) {
+    hb_codepoint_t g;
+    Face* face = face_for(m, weight, italic);
+    return face && face->font && hb_font_get_nominal_glyph(face->font, hb_codepoint_t(codepoint), &g);
+}
+
+bool match(const std::vector<std::string>& names, int weight, bool italic, const TextOptions& o, Match& out, int32_t codepoint = -1) {
+    if (codepoint < 0) {
+        for (const std::string& n : names)
+            if (best_font(n, weight, italic, out)) return true;
+        return best_font("sans-serif", weight, italic, out);
+    }
+    // The first font of the list that has the codepoint.
+    for (const std::string& n : names) {
+        Match m;
+        if (best_font(n, weight, italic, m) && has_glyph(m, uint32_t(codepoint), weight, italic)) {
+            out = std::move(m);
+            return true;
+        }
+    }
+    // Else the fallback list: the families for the text's language, then all in the system's order. Under serif a
+    // family's serif counterpart first when the system has one (Noto Sans CJK JP: Noto Serif CJK JP).
+    const std::string lang = fontconfig_lang(!o.language.empty() ? o.language : o.locales);
+    const bool serif = std::find(names.begin(), names.end(), "serif") != names.end();
+    std::vector<std::string> families;
+    for (int pass = lang.empty() ? 1 : 0; pass < 2; pass++)
+        for (const auto& [language, family] : system_fonts().fallbacks)
+            if (pass == 1 || language == lang) families.push_back(family);
+    for (const std::string& family : families) {
+        Match m;
+        size_t sans = family.find("Sans");
+        if (serif && sans != std::string::npos) {
+            std::string counterpart = family;
+            counterpart.replace(sans, 4, "Serif");
+            if (best_font(counterpart, weight, italic, m) && has_glyph(m, uint32_t(codepoint), weight, italic)) {
+                out = std::move(m);
+                return true;
+            }
+        }
+        if (best_font(family, weight, italic, m) && has_glyph(m, uint32_t(codepoint), weight, italic)) {
+            out = std::move(m);
+            return true;
+        }
+    }
+    return false;
+}
 #else
 // Linux: fontconfig (the files Flutter's Skia also gets from fontconfig).
 
@@ -1587,7 +1746,9 @@ bool emoji_presentation(uint32_t c) {
     }
     return false;
 }
+#endif
 
+#if !defined(__ANDROID__) && !defined(__OHOS__)
 /// `plain` drawn bold or slanted by the engine (a face of its own that asks for the weight or style its file does not
 /// have: the painter asks Flutter for it, which emboldens or skews the glyphs, as Skia does for Chromium; the advances
 /// stay the file's).
@@ -1671,7 +1832,7 @@ std::vector<Face*> faces_of_text(const TextBackend::Font& f, const std::vector<u
                         found = face_for(m, f.weight, f.italic);
                         if (!found || !found->font || !hb_font_get_nominal_glyph(found->font, base, &g)) found = nullptr;
                     }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__OHOS__)
                     if (!found && !primary && match(f.fallbacks, f.weight, f.italic, o, m, int32_t(base))) found = face_for(m, f.weight, f.italic);
 #elif defined(__APPLE__)
                     if (!found && !primary && match(f.fallbacks, f.weight, f.italic, o, m, int32_t(base))) {
