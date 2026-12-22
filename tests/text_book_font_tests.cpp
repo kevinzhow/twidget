@@ -149,6 +149,39 @@ int main() {
               "bold with a bold face: the family's own bold face");
     }
 
+    // Lazy faces (BookFonts::add_lazy, an @font-face rule): read when text first asks for the family, once; the same
+    // rule again is one registration; bytes that are no font drop the face and the family's next best is taken.
+    {
+        TextOptions options;
+        options.reuse_fonts = true;
+        TextBackend shared(options);
+        TextBackend::BookFonts book(shared);
+        int reads = 0, badReads = 0;
+        auto good = [&]() {
+            reads++;
+            return cases[1].bytes;
+        };
+        book.add_lazy("Lazy", 400, false, "lazy.woff", good);
+        book.add_lazy("Lazy", 400, false, "lazy.woff", good);
+        book.add_lazy("Lazy", 700, false, "bad.woff", [&]() {
+            badReads++;
+            return std::vector<uint8_t>{1, 2, 3};
+        });
+        book.create_font("serif", 16, 400, false, "", m);
+        CHECK(reads == 0 && badReads == 0, "lazy: not read before its family is used (%d, %d)", reads, badReads);
+        const int regular = book.create_font("\"Lazy\", serif", 16, 400, false, "", m);
+        CHECK(reads == 1 && badReads == 0, "lazy: the regular face read once when used (%d, %d)", reads, badReads);
+        CHECK(!shared.fonts().at(regular).bookFaces.empty() && face_info(shared.fonts().at(regular).face).family == "Lazy",
+              "lazy: the family measures with it");
+        const int bold = book.create_font("\"Lazy\", serif", 16, 700, false, "", m);
+        CHECK(badReads == 1 && reads == 1, "lazy: the bold face read when bold is asked for (%d, %d)", reads, badReads);
+        CHECK(shared.fonts().at(bold).face && face_bytes(face_info(shared.fonts().at(bold).face).id) ==
+                                                  face_bytes(face_info(shared.fonts().at(regular).face).id),
+              "lazy: bold bytes that are no font: the regular face (made bold)");
+        book.create_font("\"Lazy\", serif", 20, 700, false, "", m);
+        CHECK(badReads == 1 && reads == 1, "lazy: each read once (%d, %d)", reads, badReads);
+    }
+
     std::printf("text_book_font_tests: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

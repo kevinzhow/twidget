@@ -1754,13 +1754,28 @@ std::vector<Face*> TextBackend::BookFonts::match(const std::string& families, in
         start = comma == std::string::npos ? families.size() + 1 : comma + 1;
         auto found = registrations_.find(name);
         if (found == registrations_.end()) continue;
-        // The style first, then the nearest weight (CSS Fonts 4 §5.2, simplified).
-        const Registration* best = nullptr;
-        int bestScore = 0;
-        for (const auto& b : found->second) {
-            int score = std::abs(b.weight - weight) + (b.italic != italic ? 10000 : 0);
-            if (!best || score < bestScore) best = &b, bestScore = score;
+        // The style first, then the nearest weight (CSS Fonts 4 §5.2, simplified). A lazy face is read now (once);
+        // one that is no font is dropped and the next best taken.
+        Registration* best = nullptr;
+        while (true) {
+            best = nullptr;
+            int bestScore = 0;
+            for (auto& b : found->second) {
+                int score = std::abs(b.weight - weight) + (b.italic != italic ? 10000 : 0);
+                if (!best || score < bestScore) best = &b, bestScore = score;
+            }
+            if (!best || best->face) break;
+            auto load = std::move(best->load);
+            best->load = nullptr;
+            // (make_face adds to faces_, not to the registrations: `best` stays valid.)
+            Face* made = load ? make_face(best->family, best->weight, best->italic, load()) : nullptr;
+            if (made) {
+                best->face = made;
+                break;
+            }
+            found->second.erase(found->second.begin() + (best - found->second.data()));
         }
+        if (found->second.empty()) continue;
         // Bold asked for (600 and over) of a family with no bold face: its face made bold, as browsers synthesize it
         // (CSS Fonts 4 §5.2 font-synthesis: weight; Blink and WebKit for a web font's regular face).
         Face* face = best ? best->face : nullptr;
@@ -2422,31 +2437,49 @@ bool TextBackend::add_book_font(const std::string& family, int weight, bool ital
     return defaultBookFonts_->add(family, weight, italic, std::move(bytes));
 }
 
-bool TextBackend::BookFonts::add(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes) {
-    if (family.empty() || bytes.empty()) return false;
+Face* TextBackend::BookFonts::make_face(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes) {
+    if (family.empty() || bytes.empty()) return nullptr;
     // The OpenType Sanitizer, as a browser runs a web font through it: OpenType, TrueType and collections checked
     // and written out again, WOFF and WOFF2 unpacked, anything else refused. Its output is what HarfBuzz measures
     // with and what the painter loads.
     ots::ExpandingMemoryStream out(bytes.size() * 2 + 4096, 64u << 20);
     ots::OTSContext ots;
-    if (!ots.Process(&out, bytes.data(), bytes.size(), 0)) return false;
+    if (!ots.Process(&out, bytes.data(), bytes.size(), 0)) return nullptr;
     bytes.assign(static_cast<const uint8_t*>(out.get()), static_cast<const uint8_t*>(out.get()) + out.Tell());
-    auto& registrations = registrations_[lower(trim(family))];
     // A linked stylesheet can be read in every chapter or layout of a book. Reuse its face and font handles.
-    for (const auto& known : registrations)
-        if (known.weight == weight && known.italic == italic && *known.face->bytes == bytes) return true;
+    for (const auto& known : registrations_[lower(trim(family))])
+        if (known.face && known.weight == weight && known.italic == italic && *known.face->bytes == bytes) return known.face;
     auto face = std::make_unique<Face>();
     face->bytes = std::make_shared<std::vector<uint8_t>>(std::move(bytes));
     face->family = family;
     face->info.family = family;
     {
         std::lock_guard l(g_mutex);
-        if (!load_face(face.get(), {}, weight)) return false;
+        if (!load_face(face.get(), {}, weight)) return nullptr;
     }
-    registrations.push_back({weight, italic, face.get()});
     faces_.push_back(std::move(face));
     fontKeys_.clear();
+    return faces_.back().get();
+}
+
+bool TextBackend::BookFonts::add(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes) {
+    Face* face = make_face(family, weight, italic, std::move(bytes));
+    if (!face) return false;
+    auto& registrations = registrations_[lower(trim(family))];
+    for (const auto& known : registrations)
+        if (known.face == face && known.weight == weight && known.italic == italic) return true;
+    registrations.push_back({weight, italic, face, {}, {}, {}});
     return true;
+}
+
+void TextBackend::BookFonts::add_lazy(const std::string& family, int weight, bool italic, const std::string& source,
+                                      std::function<std::vector<uint8_t>()> load) {
+    if (family.empty() || !load) return;
+    auto& registrations = registrations_[lower(trim(family))];
+    for (const auto& known : registrations)
+        if (!known.source.empty() && known.source == source && known.weight == weight && known.italic == italic) return;
+    registrations.push_back({weight, italic, nullptr, source, family, std::move(load)});
+    fontKeys_.clear();
 }
 
 } // namespace twtext
