@@ -168,7 +168,8 @@ struct Laid {
 // <p>html</p> in a line (column) `length` px long, text-align `align`.
 void lay_out(Laid& l, bool vertical, bool half_forms, float length, const std::string& html, const char* align = "justify",
              line_adjustment adjustment = line_adjustment::jlreq, latin_spacing spacing = latin_spacing::quarter,
-             dividing_space dividing = dividing_space::full_em) {
+             dividing_space dividing = dividing_space::full_em,
+             punctuation_compression compression = punctuation_compression::jlreq) {
     l.c.half_forms = half_forms;
     if (vertical) l.c.h = length;
     l.doc = document::createFromString(std::string("<html") + (vertical ? " style=\"writing-mode:vertical-rl\"" : "") +
@@ -178,6 +179,7 @@ void lay_out(Laid& l, bool vertical, bool half_forms, float length, const std::s
     l.doc->set_line_adjustment(adjustment);
     l.doc->set_latin_spacing(spacing);
     l.doc->set_dividing_space(dividing);
+    l.doc->set_punctuation_compression(compression);
     l.doc->render(pixel_t(vertical ? 400 : length));
     l.doc->draw(0, 0, 0, nullptr);
 }
@@ -489,6 +491,14 @@ void run(bool vertical, bool half_forms) {
         lay_out(none, vertical, half_forms, 400, "かきAくけ", "justify", line_adjustment::jlreq, latin_spacing::none);
         check(drawn(none.c.glyphs, half_forms) == "か@0 き@16 A@32 く@48 け@64",
               mode + "latin_spacing::none: as before: " + drawn(none.c.glyphs, half_forms));
+    }
+    {
+        // punctuation_compression::none: every character keeps its em, as a browser sets it (the Diary's WebView).
+        Laid none;
+        lay_out(none, vertical, half_forms, 400, "詰め寄った。「主人」、ああ", "left", line_adjustment::even, latin_spacing::none,
+                dividing_space::none, punctuation_compression::none);
+        check(drawn(none.c.glyphs, half_forms) == "詰@0 め@16 寄@32 っ@48 た@64 。@80 「@104 主@112 人@128 」@144 、@160 あ@176 あ@192",
+              mode + "punctuation_compression::none: full ems: " + drawn(none.c.glyphs, half_forms));
     }
     expect(400, "か「A」き", "か@0 「@24 A@32 」@48 き@64", "3.2.6 ④: none next to brackets");
     if (!vertical) expect(400, "第12回", "第@0 1@20 2@36 回@56", "3.2.6 ④: a number's quarter ems");

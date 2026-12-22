@@ -11,6 +11,7 @@
 #include "backend.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -146,6 +147,13 @@ public:
         BookFonts& operator=(const BookFonts&) = delete;
 
         bool add(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes);
+        /// A book's font read when text first asks for its family at a weight and style it is the best face of the
+        /// family for (an @font-face rule: browsers download a web font only when text uses it, CSS Fonts 4 §4.8):
+        /// `load` gives its bytes, as add() takes them (none: no font). `source` says where they come from (the rule's
+        /// URLs): the same family, style and source again is the same registration. A face whose bytes are no font is
+        /// dropped when read, and the family's next best face taken. Called under the same lock as create_font.
+        void add_lazy(const std::string& family, int weight, bool italic, const std::string& source,
+                      std::function<std::vector<uint8_t>()> load);
         int create_font(const std::string& families, float size_px, int weight, bool italic, const std::string& features,
                         twlite::FontMetrics& out, const std::string& lang = "");
 
@@ -154,13 +162,21 @@ public:
         struct Registration {
             int weight;
             bool italic;
-            Face* face;
+            Face* face;  // null until a lazy one is read
+            std::string source, family;  // add_lazy's
+            std::function<std::vector<uint8_t>()> load;
         };
-        std::vector<Face*> match(const std::string& families, int weight, bool italic) const;
+        /// `bytes` through the OpenType Sanitizer as a face of `family` (a registration's of the same bytes when there
+        /// is one); null when they are no font.
+        Face* make_face(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes);
+        std::vector<Face*> match(const std::string& families, int weight, bool italic);
+        /// `plain` (a face of this book) made bold: a face of its own, made once (synthetic_bold in text_backend.cpp).
+        Face* bold(Face* plain);
 
         TextBackend& backend_;
         std::map<std::string, std::vector<Registration>> registrations_;
-        std::vector<std::unique_ptr<Face>> faces_;
+        std::vector<std::unique_ptr<Face>> faces_;  // the registrations' faces and their bold copies
+        std::map<const Face*, Face*> bold_;
         std::vector<int> fontIds_;
         std::map<std::string, std::pair<int, twlite::FontMetrics>> fontKeys_;
     };

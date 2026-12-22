@@ -148,6 +148,24 @@ namespace litehtml
         none,
     };
 
+    /// Punctuation compression (JLReq 3.1.2-3.1.6): jlreq: the blank half of a bracket, 、。 or middle dot next to
+    /// another, at a line's head or end, goes, and a full-width hyphen is set in its own width. none: every character
+    /// keeps its advance, as a browser sets the text (WebKit, Chromium).
+    enum class punctuation_compression : uint8_t
+    {
+        jlreq,
+        none,
+    };
+
+    /// Tate-chu-yoko in vertical text. automatic: short runs of half-width digits (and !? !! ?? ?!) between Japanese
+    /// characters are set upright in one em, as text-combine-upright: digits 2 would (cjk::tate_chu_yoko). css: only
+    /// where text-combine-upright asks for it, as a browser sets the text.
+    enum class tate_chu_yoko_mode : uint8_t
+    {
+        automatic,
+        css,
+    };
+
     class document : public std::enable_shared_from_this<document>
     {
       public:
@@ -264,6 +282,8 @@ namespace litehtml
         short_ruby                              m_short_ruby         = short_ruby::jlreq;
         comma_period                            m_comma_period       = comma_period::jlreq;
         widow_adjustment                        m_widow_adjustment   = widow_adjustment::jlreq;
+        punctuation_compression                 m_compression        = punctuation_compression::jlreq;
+        tate_chu_yoko_mode                      m_tate_chu_yoko      = tate_chu_yoko_mode::automatic;
         bool                                    m_layout_cache_off = false;
         position::vector                        m_fixed_boxes;
         std::shared_ptr<element>                m_over_element;
@@ -403,6 +423,11 @@ namespace litehtml
         comma_period                 get_comma_period() const { return m_comma_period; }
         void                         set_widow_adjustment(widow_adjustment mode) { m_widow_adjustment = mode; }
         widow_adjustment             get_widow_adjustment() const { return m_widow_adjustment; }
+        void                         set_punctuation_compression(punctuation_compression mode) { m_compression = mode; }
+        punctuation_compression      get_punctuation_compression() const { return m_compression; }
+        /// Text nodes find their tokens when styled: the ones already styled find them again under the new mode.
+        void                         set_tate_chu_yoko(tate_chu_yoko_mode mode);
+        tate_chu_yoko_mode           get_tate_chu_yoko() const { return m_tate_chu_yoko; }
         std::unordered_map<string_id, bool>& paragraphs_indented_cache() { return m_paragraphs_indented; }
         bool                         cjk_segment_breaks() const { return m_cjk_segment_breaks; }
         pixel_t                      content_width() const;

@@ -1527,6 +1527,85 @@ Face* face_for(const Match& m, int weight, bool italic) {
     return raw;
 }
 
+/// Whether GSUB's `vert` is in the language system HarfBuzz picks for `script` and `lang` in `face` (as its map builder
+/// picks one: the script's tags, else DFLT, dflt or latn; the language's tags, else the default language system).
+bool vert_reached(hb_face_t* face, hb_script_t script, hb_language_t lang) {
+    hb_tag_t scripts[HB_OT_MAX_TAGS_PER_SCRIPT], langs[HB_OT_MAX_TAGS_PER_LANGUAGE];
+    unsigned scriptCount = HB_OT_MAX_TAGS_PER_SCRIPT, langCount = HB_OT_MAX_TAGS_PER_LANGUAGE;
+    hb_ot_tags_from_script_and_language(script, lang, &scriptCount, scripts, &langCount, langs);
+    unsigned scriptIndex = HB_OT_LAYOUT_NO_SCRIPT_INDEX, langIndex = HB_OT_LAYOUT_DEFAULT_LANGUAGE_INDEX, feature = 0;
+    hb_tag_t chosen = 0;
+    hb_ot_layout_table_select_script(face, HB_OT_TAG_GSUB, scriptCount, scripts, &scriptIndex, &chosen);
+    if (scriptIndex == HB_OT_LAYOUT_NO_SCRIPT_INDEX) return false;
+    hb_ot_layout_script_select_language(face, HB_OT_TAG_GSUB, scriptIndex, langCount, langs, &langIndex);
+    return hb_ot_layout_language_find_feature(face, HB_OT_TAG_GSUB, scriptIndex, langIndex, HB_TAG('v', 'e', 'r', 't'), &feature);
+}
+
+/// Vertical text is shaped horizontally with `vert` on (TextBackend::Font::vertical), and HarfBuzz looks a feature
+/// asked for up under the run's script and language only. Shaping top to bottom, it looks `vert` up in the whole GSUB
+/// when the run's script has none (its F_GLOBAL_SEARCH), as Blink and WebKit draw vertical forms. Here a run whose
+/// script and language do not reach the face's `vert` is shaped under a script (and language system) of the face
+/// that has it: Oradano明朝 GSRR has `vert` under `kana` alone, so Han text and its punctuation (， ： 。 「 」, Common:
+/// the script of the Han around them, or none alone) were drawn in their horizontal forms, blank or misplaced in the
+/// column. A run that reaches the face's `vert` is shaped as before. Call after hb_buffer_guess_segment_properties.
+void reach_vert(hb_buffer_t* buf, const Face* face) {
+    static std::mutex m;
+    // By FaceInfo::id (an id is never given to another face), script and language: the script and language to shape
+    // under.
+    static std::map<std::tuple<int, hb_script_t, hb_language_t>, std::pair<hb_script_t, hb_language_t>> known;
+    const hb_script_t script = hb_buffer_get_script(buf);
+    const hb_language_t lang = hb_buffer_get_language(buf);
+    const auto key = std::make_tuple(face->info.id, script, lang);
+    std::pair<hb_script_t, hb_language_t> use{script, lang};
+    {
+        std::lock_guard l(m);
+        auto it = known.find(key);
+        if (it != known.end()) use = it->second;
+        else {
+            hb_face_t* hf = hb_font_get_face(face->font);
+            if (!vert_reached(hf, script, lang)) {
+                hb_tag_t tags[64];
+                unsigned count = 64;
+                hb_ot_layout_table_get_script_tags(hf, HB_OT_TAG_GSUB, 0, &count, tags);
+                unsigned feature = 0;
+                // A script whose default language system has vert, else the first language system that has it.
+                for (int pass = 0; pass < 2 && use.first == script; pass++)
+                    for (unsigned s = 0; s < count && use.first == script; s++) {
+                        const hb_script_t other = hb_ot_tag_to_script(tags[s]);
+                        if (other == HB_SCRIPT_INVALID || other == HB_SCRIPT_UNKNOWN) continue;
+                        if (pass == 0) {
+                            if (hb_ot_layout_language_find_feature(hf, HB_OT_TAG_GSUB, s, HB_OT_LAYOUT_DEFAULT_LANGUAGE_INDEX,
+                                                                   HB_TAG('v', 'e', 'r', 't'), &feature) &&
+                                vert_reached(hf, other, lang))
+                                use = {other, lang};
+                            continue;
+                        }
+                        hb_tag_t langTags[64];
+                        unsigned langCount = 64;
+                        hb_ot_layout_script_get_language_tags(hf, HB_OT_TAG_GSUB, s, 0, &langCount, langTags);
+                        for (unsigned li = 0; li < langCount; li++) {
+                            const hb_language_t otherLang = hb_ot_tag_to_language(langTags[li]);
+                            if (otherLang != HB_LANGUAGE_INVALID && vert_reached(hf, other, otherLang)) {
+                                use = {other, otherLang};
+                                break;
+                            }
+                        }
+                    }
+            }
+            known.emplace(key, use);
+        }
+    }
+    if (use.first != script) hb_buffer_set_script(buf, use.first);
+    if (use.second != lang) hb_buffer_set_language(buf, use.second);
+}
+
+/// Whether `features` turn vert on (upright glyphs of vertical text).
+bool vertical_features(const std::vector<hb_feature_t>& features) {
+    for (const hb_feature_t& f : features)
+        if (f.tag == HB_TAG('v', 'e', 'r', 't')) return f.value != 0;
+    return false;
+}
+
 /// Advance of `cps` in font units of `face`.
 float measure_run(Face* face, const std::vector<uint32_t>& cps, size_t from, size_t to, const std::vector<hb_feature_t>& features,
                   hb_language_t lang) {
@@ -1534,6 +1613,7 @@ float measure_run(Face* face, const std::vector<uint32_t>& cps, size_t from, siz
     hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(from), int(to - from));
     if (lang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, lang);
     hb_buffer_guess_segment_properties(buf);
+    if (vertical_features(features)) reach_vert(buf, face);
     hb_shape(face->font, buf, features.data(), unsigned(features.size()));
     unsigned n = 0;
     hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &n);
@@ -1638,7 +1718,32 @@ int TextBackend::create_font(const std::string& families, float size, int weight
     return made;
 }
 
-std::vector<Face*> TextBackend::BookFonts::match(const std::string& families, int weight, bool italic) const {
+namespace {
+/// How much a synthetic bold face's outlines grow, in em, across and down (HarfBuzz's synthetic bold, in place):
+/// Skia's fake bold at 16 px (SkFont::setEmbolden: 1/24 em at 9 px to 1/32 em at 36 px), which a painter that
+/// draws by file gets from Flutter.
+constexpr float kSyntheticBold = 0.04f;
+} // namespace
+
+Face* TextBackend::BookFonts::bold(Face* plain) {
+    if (auto known = bold_.find(plain); known != bold_.end()) return known->second;
+    auto f = std::make_unique<Face>(*plain);
+    f->font = hb_font_create_sub_font(plain->font);  // its scale and variation coordinates
+    hb_font_set_synthetic_bold(f->font, kSyntheticBold, kSyntheticBold, true);
+    hb_font_make_immutable(f->font);
+    f->info.weightClass = 700;
+    Face* raw = f.get();
+    {
+        std::lock_guard l(g_mutex);
+        g_faceById.push_back(raw);
+        raw->info.id = int(g_faceById.size());
+    }
+    faces_.push_back(std::move(f));
+    bold_[plain] = raw;
+    return raw;
+}
+
+std::vector<Face*> TextBackend::BookFonts::match(const std::string& families, int weight, bool italic) {
     // The book's fonts the list names come before the system's (CSS Fonts 4 §4.5: @font-face families first).
     std::vector<Face*> book;
     if (registrations_.empty()) return book;
@@ -1649,14 +1754,33 @@ std::vector<Face*> TextBackend::BookFonts::match(const std::string& families, in
         start = comma == std::string::npos ? families.size() + 1 : comma + 1;
         auto found = registrations_.find(name);
         if (found == registrations_.end()) continue;
-        // The style first, then the nearest weight (CSS Fonts 4 §5.2, simplified).
-        const Registration* best = nullptr;
-        int bestScore = 0;
-        for (const auto& b : found->second) {
-            int score = std::abs(b.weight - weight) + (b.italic != italic ? 10000 : 0);
-            if (!best || score < bestScore) best = &b, bestScore = score;
+        // The style first, then the nearest weight (CSS Fonts 4 §5.2, simplified). A lazy face is read now (once);
+        // one that is no font is dropped and the next best taken.
+        Registration* best = nullptr;
+        while (true) {
+            best = nullptr;
+            int bestScore = 0;
+            for (auto& b : found->second) {
+                int score = std::abs(b.weight - weight) + (b.italic != italic ? 10000 : 0);
+                if (!best || score < bestScore) best = &b, bestScore = score;
+            }
+            if (!best || best->face) break;
+            auto load = std::move(best->load);
+            best->load = nullptr;
+            // (make_face adds to faces_, not to the registrations: `best` stays valid.)
+            Face* made = load ? make_face(best->family, best->weight, best->italic, load()) : nullptr;
+            if (made) {
+                best->face = made;
+                break;
+            }
+            found->second.erase(found->second.begin() + (best - found->second.data()));
         }
-        if (best && std::find(book.begin(), book.end(), best->face) == book.end()) book.push_back(best->face);
+        if (found->second.empty()) continue;
+        // Bold asked for (600 and over) of a family with no bold face: its face made bold, as browsers synthesize it
+        // (CSS Fonts 4 §5.2 font-synthesis: weight; Blink and WebKit for a web font's regular face).
+        Face* face = best ? best->face : nullptr;
+        if (face && weight >= 600 && best->weight < 600 && face->info.weightClass < 600) face = bold(face);
+        if (face && std::find(book.begin(), book.end(), face) == book.end()) book.push_back(face);
     }
     return book;
 }
@@ -1913,6 +2037,7 @@ bool has_vertical_glyph(Face* face, uint32_t cp, hb_language_t lang) {
             hb_buffer_add_codepoints(buf, &cp, 1, 0, 1);
             if (lang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, lang);
             hb_buffer_guess_segment_properties(buf);
+            if (vertVal) reach_vert(buf, face);
             const hb_feature_t vert{HB_TAG('v', 'e', 'r', 't'), vertVal, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END};
             hb_shape(face->font, buf, &vert, 1);
             unsigned n = 0;
@@ -1994,6 +2119,7 @@ void TextBackend::text_advances(int font, const std::string& text, std::vector<f
         hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(i), int(j - i));
         if (f.hbLang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, f.hbLang);
         hb_buffer_guess_segment_properties(buf);
+        if (f.vertical) reach_vert(buf, face);
         hb_shape(face->font, buf, f.hbFeatures->data(), unsigned(f.hbFeatures->size()));
         unsigned n = 0;
         hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
@@ -2286,6 +2412,7 @@ std::vector<TextBackend::GlyphRun> TextBackend::shape(int font, const std::strin
         hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(i), int(j - i));
         if (f.hbLang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, f.hbLang);
         hb_buffer_guess_segment_properties(buf);
+        if (f.vertical) reach_vert(buf, face);
         hb_shape(face->font, buf, f.hbFeatures->data(), unsigned(f.hbFeatures->size()));
         unsigned n = 0;
         hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
@@ -2310,31 +2437,49 @@ bool TextBackend::add_book_font(const std::string& family, int weight, bool ital
     return defaultBookFonts_->add(family, weight, italic, std::move(bytes));
 }
 
-bool TextBackend::BookFonts::add(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes) {
-    if (family.empty() || bytes.empty()) return false;
+Face* TextBackend::BookFonts::make_face(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes) {
+    if (family.empty() || bytes.empty()) return nullptr;
     // The OpenType Sanitizer, as a browser runs a web font through it: OpenType, TrueType and collections checked
     // and written out again, WOFF and WOFF2 unpacked, anything else refused. Its output is what HarfBuzz measures
     // with and what the painter loads.
     ots::ExpandingMemoryStream out(bytes.size() * 2 + 4096, 64u << 20);
     ots::OTSContext ots;
-    if (!ots.Process(&out, bytes.data(), bytes.size(), 0)) return false;
+    if (!ots.Process(&out, bytes.data(), bytes.size(), 0)) return nullptr;
     bytes.assign(static_cast<const uint8_t*>(out.get()), static_cast<const uint8_t*>(out.get()) + out.Tell());
-    auto& registrations = registrations_[lower(trim(family))];
     // A linked stylesheet can be read in every chapter or layout of a book. Reuse its face and font handles.
-    for (const auto& known : registrations)
-        if (known.weight == weight && known.italic == italic && *known.face->bytes == bytes) return true;
+    for (const auto& known : registrations_[lower(trim(family))])
+        if (known.face && known.weight == weight && known.italic == italic && *known.face->bytes == bytes) return known.face;
     auto face = std::make_unique<Face>();
     face->bytes = std::make_shared<std::vector<uint8_t>>(std::move(bytes));
     face->family = family;
     face->info.family = family;
     {
         std::lock_guard l(g_mutex);
-        if (!load_face(face.get(), {}, weight)) return false;
+        if (!load_face(face.get(), {}, weight)) return nullptr;
     }
-    registrations.push_back({weight, italic, face.get()});
     faces_.push_back(std::move(face));
     fontKeys_.clear();
+    return faces_.back().get();
+}
+
+bool TextBackend::BookFonts::add(const std::string& family, int weight, bool italic, std::vector<uint8_t> bytes) {
+    Face* face = make_face(family, weight, italic, std::move(bytes));
+    if (!face) return false;
+    auto& registrations = registrations_[lower(trim(family))];
+    for (const auto& known : registrations)
+        if (known.face == face && known.weight == weight && known.italic == italic) return true;
+    registrations.push_back({weight, italic, face, {}, {}, {}});
     return true;
+}
+
+void TextBackend::BookFonts::add_lazy(const std::string& family, int weight, bool italic, const std::string& source,
+                                      std::function<std::vector<uint8_t>()> load) {
+    if (family.empty() || !load) return;
+    auto& registrations = registrations_[lower(trim(family))];
+    for (const auto& known : registrations)
+        if (!known.source.empty() && known.source == source && known.weight == weight && known.italic == italic) return;
+    registrations.push_back({weight, italic, nullptr, source, family, std::move(load)});
+    fontKeys_.clear();
 }
 
 } // namespace twtext

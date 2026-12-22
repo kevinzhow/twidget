@@ -179,13 +179,14 @@ struct Laid {
 
 // <p>html</p> in a line (column) `length` px long.
 void lay_out(Laid& l, bool vertical, float length, const std::string& html, const char* align = "left",
-             latin_spacing spacing = latin_spacing::none) {
+             latin_spacing spacing = latin_spacing::none, tate_chu_yoko_mode mode = tate_chu_yoko_mode::automatic) {
     if (vertical) l.c.h = length;
     l.doc = document::createFromString(std::string("<html") + (vertical ? " style=\"writing-mode:vertical-rl\"" : "") +
                                            "><body style=\"margin:0;font-size:16px;line-height:20px\"><p style=\"margin:0;text-align:" +
                                            align + "\">" + html + "</p></body></html>",
                                        &l.c);
     l.doc->set_latin_spacing(spacing);  // none: the tokens alone; quarter: 3.2.6 ④ next to them
+    l.doc->set_tate_chu_yoko(mode);
     l.doc->render(pixel_t(vertical ? 400 : length));
     l.doc->draw(0, 0, 0, nullptr);
 }
@@ -255,6 +256,20 @@ int main() {
     // Justify: the line's free space goes between characters, none inside a token (5 gaps, 0.8 px each).
     expect(true, 100, "あ12いうえおかきくけこ", "あ^16@0 12^16@16.8 い^16@33.6 う^16@50.4 え^16@67.2 お^16@84 | か^16@0 き^16@16 く^16@32 け^16@48 こ^16@64",
            "justify puts no space inside a token", "justify");
+    // tate_chu_yoko_mode::css: only text-combine-upright sets text upright in one em, as a browser does.
+    {
+        auto css = [](const std::string& html, const std::string& want, const std::string& what) {
+            Laid l;
+            lay_out(l, true, 400, html, "left", latin_spacing::none, tate_chu_yoko_mode::css);
+            check(listed(l.c.drawn) == want, "vertical, css: " + what + ": " + listed(l.c.drawn) + "\n     want " + want);
+        };
+        css("第12回", "第^16@0 12@16 回^16@33.6", "two digits stay sideways");
+        css("んですか!?」", "ん^16@0 で^16@16 す^16@32 か^16@48 !?@64 」^16@74", "!? stays sideways");
+        css("第<span style=\"text-combine-upright:digits 2\">12</span>回", "第^16@0 12^16@16 回^16@32",
+            "text-combine-upright: digits 2 still combines");
+        css("第<span style=\"text-combine-upright:all\">123</span>回", "第^16@0 123^16@16 回^16@32",
+            "text-combine-upright: all still combines");
+    }
     // Selecting a token highlights its em.
     {
         Laid l;
