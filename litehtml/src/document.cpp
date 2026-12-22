@@ -2,6 +2,7 @@
 #include "document.h"
 #include "vertical.h"
 #include <chrono>
+#include <functional>
 #include <cstdio>
 #include <string_view>
 #include <unordered_set>
@@ -70,6 +71,21 @@ namespace litehtml
                 m_container->delete_font(font.second.font);
             }
         }
+    }
+
+    void document::set_tate_chu_yoko(tate_chu_yoko_mode mode)
+    {
+        if(mode == m_tate_chu_yoko)
+            return;
+        m_tate_chu_yoko = mode;
+        std::function<void(const element::ptr&)> restyle = [&](const element::ptr& el) {
+            if(el->is_text())
+                el->compute_styles(false);
+            for(const auto& child : el->children())
+                restyle(child);
+        };
+        if(m_root)
+            restyle(m_root);
     }
 
     document::ptr document::createFromString(const estring& str, document_container* container,

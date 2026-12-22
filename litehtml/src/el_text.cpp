@@ -774,7 +774,8 @@ void litehtml::el_text::compute_styles(bool /*recursive*/)
     {
         if(el_parent->css().combines_upright())
             tcy.push_back({0, shown.size()});
-        else if(el_parent->css().get_text_combine() == text_combine_digits || !in_script(el_parent))
+        else if(el_parent->css().get_text_combine() == text_combine_digits ||
+                (get_document()->get_tate_chu_yoko() == tate_chu_yoko_mode::automatic && !in_script(el_parent)))
         {
             if(m_run && !m_use_transformed && m_run_end <= m_run->text.size())
                 for(const auto& t : cjk::tate_chu_yoko(m_run->text, m_run_begin, m_run_end))
@@ -1100,6 +1101,7 @@ std::vector<litehtml::char_trim> litehtml::el_text::compression(const std::strin
         chars.push_back({i, code_point_at(shown, i, n)});
     const bool    latin    = get_document()->get_latin_spacing() == latin_spacing::quarter;
     const bool    dividing = get_document()->get_dividing_space() == dividing_space::full_em;
+    const bool    compress = get_document()->get_punctuation_compression() == punctuation_compression::jlreq;
     const pixel_t em    = el_parent->css().get_font_metrics().font_size;
     for(size_t k = 0; k < chars.size(); k++)
     {
@@ -1111,7 +1113,7 @@ std::vector<litehtml::char_trim> litehtml::el_text::compression(const std::strin
         if(std::any_of(m_tate_chu_yoko.begin(), m_tate_chu_yoko.end(),
                        [&](const cjk::span& t) { return t.from <= chars[k].first && chars[k].first < t.to; }))
             continue;
-        const cjk::trim t   = cjk::compression(prev, self, next, at);
+        const cjk::trim t   = compress ? cjk::compression(prev, self, next, at) : cjk::trim{};
         // JLReq 3.2.6 ④: a quarter em after it where Japanese meets Latin, not before a tate-chu-yoko token.
         const bool next_upright = k + 1 < chars.size()
                                       ? std::any_of(m_tate_chu_yoko.begin(), m_tate_chu_yoko.end(),
@@ -1121,7 +1123,7 @@ std::vector<litehtml::char_trim> litehtml::el_text::compression(const std::strin
         // JLReq 3.1.6 ①: dividing space after ？！ ending a sentence (1.0em, or 0.5em before full-width opening bracket).
         const float div_em = dividing ? cjk::dividing_space_em(self, next, at) : 0.0f;
         // JLReq 3.1.6 (hyphens): trim full-width ‐ (0.25em) and ゠ (0.50em) when the font draws them full-width.
-        const float hyp_em = (t.start == 0 && t.end == 0) ? cjk::hyphen_target_em(self) : 0.0f;
+        const float hyp_em = compress && t.start == 0 && t.end == 0 ? cjk::hyphen_target_em(self) : 0.0f;
         if(t.start == 0 && t.end == 0 && !space && div_em <= 0.0f && hyp_em <= 0.0f)
             continue;
         const size_t  from    = chars[k].first;
