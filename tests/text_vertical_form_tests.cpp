@@ -4,8 +4,8 @@
 // baseline, off the column's middle. The Japanese font's vertical form is a column of dots centred in the em.
 // When no face of the list has a vertical form, nothing changes (the character stays sideways, as Blink draws it).
 // Fixtures: tests/fixtures/fonts (Pacifico.woff: a Latin font with …, no vert; NotoSerifCJKjp-subset.otf: 一 あ … ‥
-// with their vert/vrt2 forms; NotoSerifCJKjp-subset-novert.otf: the same without them; SIL Open Font License, the
-// files beside them).
+// with their vert/vrt2 forms; NotoSerifCJKjp-subset-novert.otf: the same without them; NotoSerifCJKjp-subset-kanavert.otf:
+// the same with GSUB's scripts cut down to `kana` by fontTools; SIL Open Font License, the files beside them).
 #include "text_backend.h"
 
 #include <cmath>
@@ -101,6 +101,39 @@ int main() {
     {
         const int jp = backend.create_font("\"Japanese\", \"Latin\"", 16, 400, false, "", m);
         CHECK(backend.has_vertical_form(jp, ellipsis), "Japanese first: its vertical form");
+    }
+
+    // vert under one script only: NotoSerifCJKjp-subset-kanavert.otf is the Japanese fixture with GSUB's scripts cut down
+    // to `kana`, as Oradano明朝 GSRR (a Diary font) has them. Shaped horizontally with vert asked for, HarfBuzz found no
+    // vert for a Han run or a mark alone (Common): 。 ， ： 「 」 were drawn in their horizontal forms, blank or misplaced
+    // in the column. Shaped top to bottom (Blink) or by WebKit they get their vertical forms; so do they here.
+    {
+        CHECK(backend.add_book_font("Japanese KanaVert", 400, false, read_file(TWT_FIXTURES "/NotoSerifCJKjp-subset-kanavert.otf")),
+              "Japanese KanaVert loads");
+        const int kv = backend.create_font("\"Japanese KanaVert\"", 16, 400, false, "", m);
+        const int kvUpright = backend.create_font("\"Japanese KanaVert\"", 16, 400, false, "vert=1", m);
+        Face* kana = backend.fonts().at(kv).bookFaces.front();
+        // The vertical form, as the font with vert under every script has it (the same glyph ids: the same subset).
+        const auto full = backend.shape(upright, ellipsis);
+        const uint32_t vertGlyph = full.size() == 1 && full[0].glyphs.size() == 1 ? full[0].glyphs[0] : 0;
+        CHECK(vertGlyph && vertGlyph != glyph(japanese, 0x2026), "the fixture's vertical form of …");
+        CHECK(backend.has_vertical_form(kv, ellipsis), "kana-only vert: … alone has its vertical form");
+        for (const auto& [text, name] : {std::pair{ellipsis, "… alone"}, std::pair{"\xE4\xB8\x80" + ellipsis, "一… (Han)"},
+                                         std::pair{"\xE3\x81\x82" + ellipsis, "あ… (kana)"}}) {
+            const auto runs = backend.shape(kvUpright, text);
+            CHECK(runs.size() == 1 && runs[0].face == kana && !runs[0].glyphs.empty() && runs[0].glyphs.back() == vertGlyph,
+                  "kana-only vert, %s: … in its vertical form (%u)", name,
+                  runs.size() == 1 && !runs[0].glyphs.empty() ? runs[0].glyphs.back() : 0u);
+            std::vector<float> prefix;
+            backend.text_advances(kvUpright, text, prefix);
+            CHECK(std::fabs(prefix.back() - backend.text_width(kvUpright, text)) < 0.01f, "%s: text_advances as text_width", name);
+        }
+        CHECK(std::fabs(backend.text_width(kvUpright, ellipsis) - 16) < 0.01f, "kana-only vert: … an em down the column: %g",
+              backend.text_width(kvUpright, ellipsis));
+        // Without vert (sideways runs, horizontal text): the horizontal glyph, as before.
+        const auto plain = backend.shape(kv, "\xE4\xB8\x80" + ellipsis);
+        CHECK(plain.size() == 1 && plain[0].glyphs.size() == 2 && plain[0].glyphs[1] == glyph(kana, 0x2026),
+              "kana-only vert, without vert: the horizontal …");
     }
 
     std::printf("%d failure(s)\n", g_failed);

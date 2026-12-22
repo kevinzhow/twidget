@@ -1527,6 +1527,85 @@ Face* face_for(const Match& m, int weight, bool italic) {
     return raw;
 }
 
+/// Whether GSUB's `vert` is in the language system HarfBuzz picks for `script` and `lang` in `face` (as its map builder
+/// picks one: the script's tags, else DFLT, dflt or latn; the language's tags, else the default language system).
+bool vert_reached(hb_face_t* face, hb_script_t script, hb_language_t lang) {
+    hb_tag_t scripts[HB_OT_MAX_TAGS_PER_SCRIPT], langs[HB_OT_MAX_TAGS_PER_LANGUAGE];
+    unsigned scriptCount = HB_OT_MAX_TAGS_PER_SCRIPT, langCount = HB_OT_MAX_TAGS_PER_LANGUAGE;
+    hb_ot_tags_from_script_and_language(script, lang, &scriptCount, scripts, &langCount, langs);
+    unsigned scriptIndex = HB_OT_LAYOUT_NO_SCRIPT_INDEX, langIndex = HB_OT_LAYOUT_DEFAULT_LANGUAGE_INDEX, feature = 0;
+    hb_tag_t chosen = 0;
+    hb_ot_layout_table_select_script(face, HB_OT_TAG_GSUB, scriptCount, scripts, &scriptIndex, &chosen);
+    if (scriptIndex == HB_OT_LAYOUT_NO_SCRIPT_INDEX) return false;
+    hb_ot_layout_script_select_language(face, HB_OT_TAG_GSUB, scriptIndex, langCount, langs, &langIndex);
+    return hb_ot_layout_language_find_feature(face, HB_OT_TAG_GSUB, scriptIndex, langIndex, HB_TAG('v', 'e', 'r', 't'), &feature);
+}
+
+/// Vertical text is shaped horizontally with `vert` on (TextBackend::Font::vertical), and HarfBuzz looks a feature
+/// asked for up under the run's script and language only. Shaping top to bottom, it looks `vert` up in the whole GSUB
+/// when the run's script has none (its F_GLOBAL_SEARCH), as Blink and WebKit draw vertical forms. Here a run whose
+/// script and language do not reach the face's `vert` is shaped under a script (and language system) of the face
+/// that has it: Oradano明朝 GSRR has `vert` under `kana` alone, so Han text and its punctuation (， ： 。 「 」, Common:
+/// the script of the Han around them, or none alone) were drawn in their horizontal forms, blank or misplaced in the
+/// column. A run that reaches the face's `vert` is shaped as before. Call after hb_buffer_guess_segment_properties.
+void reach_vert(hb_buffer_t* buf, const Face* face) {
+    static std::mutex m;
+    // By FaceInfo::id (an id is never given to another face), script and language: the script and language to shape
+    // under.
+    static std::map<std::tuple<int, hb_script_t, hb_language_t>, std::pair<hb_script_t, hb_language_t>> known;
+    const hb_script_t script = hb_buffer_get_script(buf);
+    const hb_language_t lang = hb_buffer_get_language(buf);
+    const auto key = std::make_tuple(face->info.id, script, lang);
+    std::pair<hb_script_t, hb_language_t> use{script, lang};
+    {
+        std::lock_guard l(m);
+        auto it = known.find(key);
+        if (it != known.end()) use = it->second;
+        else {
+            hb_face_t* hf = hb_font_get_face(face->font);
+            if (!vert_reached(hf, script, lang)) {
+                hb_tag_t tags[64];
+                unsigned count = 64;
+                hb_ot_layout_table_get_script_tags(hf, HB_OT_TAG_GSUB, 0, &count, tags);
+                unsigned feature = 0;
+                // A script whose default language system has vert, else the first language system that has it.
+                for (int pass = 0; pass < 2 && use.first == script; pass++)
+                    for (unsigned s = 0; s < count && use.first == script; s++) {
+                        const hb_script_t other = hb_ot_tag_to_script(tags[s]);
+                        if (other == HB_SCRIPT_INVALID || other == HB_SCRIPT_UNKNOWN) continue;
+                        if (pass == 0) {
+                            if (hb_ot_layout_language_find_feature(hf, HB_OT_TAG_GSUB, s, HB_OT_LAYOUT_DEFAULT_LANGUAGE_INDEX,
+                                                                   HB_TAG('v', 'e', 'r', 't'), &feature) &&
+                                vert_reached(hf, other, lang))
+                                use = {other, lang};
+                            continue;
+                        }
+                        hb_tag_t langTags[64];
+                        unsigned langCount = 64;
+                        hb_ot_layout_script_get_language_tags(hf, HB_OT_TAG_GSUB, s, 0, &langCount, langTags);
+                        for (unsigned li = 0; li < langCount; li++) {
+                            const hb_language_t otherLang = hb_ot_tag_to_language(langTags[li]);
+                            if (otherLang != HB_LANGUAGE_INVALID && vert_reached(hf, other, otherLang)) {
+                                use = {other, otherLang};
+                                break;
+                            }
+                        }
+                    }
+            }
+            known.emplace(key, use);
+        }
+    }
+    if (use.first != script) hb_buffer_set_script(buf, use.first);
+    if (use.second != lang) hb_buffer_set_language(buf, use.second);
+}
+
+/// Whether `features` turn vert on (upright glyphs of vertical text).
+bool vertical_features(const std::vector<hb_feature_t>& features) {
+    for (const hb_feature_t& f : features)
+        if (f.tag == HB_TAG('v', 'e', 'r', 't')) return f.value != 0;
+    return false;
+}
+
 /// Advance of `cps` in font units of `face`.
 float measure_run(Face* face, const std::vector<uint32_t>& cps, size_t from, size_t to, const std::vector<hb_feature_t>& features,
                   hb_language_t lang) {
@@ -1534,6 +1613,7 @@ float measure_run(Face* face, const std::vector<uint32_t>& cps, size_t from, siz
     hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(from), int(to - from));
     if (lang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, lang);
     hb_buffer_guess_segment_properties(buf);
+    if (vertical_features(features)) reach_vert(buf, face);
     hb_shape(face->font, buf, features.data(), unsigned(features.size()));
     unsigned n = 0;
     hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &n);
@@ -1913,6 +1993,7 @@ bool has_vertical_glyph(Face* face, uint32_t cp, hb_language_t lang) {
             hb_buffer_add_codepoints(buf, &cp, 1, 0, 1);
             if (lang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, lang);
             hb_buffer_guess_segment_properties(buf);
+            if (vertVal) reach_vert(buf, face);
             const hb_feature_t vert{HB_TAG('v', 'e', 'r', 't'), vertVal, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END};
             hb_shape(face->font, buf, &vert, 1);
             unsigned n = 0;
@@ -1994,6 +2075,7 @@ void TextBackend::text_advances(int font, const std::string& text, std::vector<f
         hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(i), int(j - i));
         if (f.hbLang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, f.hbLang);
         hb_buffer_guess_segment_properties(buf);
+        if (f.vertical) reach_vert(buf, face);
         hb_shape(face->font, buf, f.hbFeatures->data(), unsigned(f.hbFeatures->size()));
         unsigned n = 0;
         hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
@@ -2286,6 +2368,7 @@ std::vector<TextBackend::GlyphRun> TextBackend::shape(int font, const std::strin
         hb_buffer_add_codepoints(buf, cps.data(), int(cps.size()), unsigned(i), int(j - i));
         if (f.hbLang != HB_LANGUAGE_INVALID) hb_buffer_set_language(buf, f.hbLang);
         hb_buffer_guess_segment_properties(buf);
+        if (f.vertical) reach_vert(buf, face);
         hb_shape(face->font, buf, f.hbFeatures->data(), unsigned(f.hbFeatures->size()));
         unsigned n = 0;
         hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
