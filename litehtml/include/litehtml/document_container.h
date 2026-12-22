@@ -45,6 +45,9 @@ namespace litehtml
         virtual litehtml::uint_ptr create_font(const font_description& descr, const document* doc,
                                                litehtml::font_metrics* fm)                                          = 0;
         virtual void               delete_font(litehtml::uint_ptr hFont)                                            = 0;
+        /// The text's advance, the font's letter-spacing (font_description::letter_spacing) after each of its
+        /// characters included, as a browser measures it (el_text takes it back out where a glyph's own advance counts:
+        /// an upright glyph's place in vertical text, punctuation compression).
         virtual pixel_t            text_width(const char* text, litehtml::uint_ptr hFont)                           = 0;
         virtual std::shared_ptr<text_breaker> create_text_breaker(const std::string&, uint_ptr) { return nullptr; }
         /// `text` shaped as one run in `hFont`, as a browser shapes a text node before it breaks it into lines (font

@@ -82,7 +82,8 @@ namespace
             at.x += el.advance_to(text, from) + justify_shift(text, from, gap) - trim_shift(trims, from);
             if(const char_trim* t = trim_at(trims, from))
             {
-                if(half_width(*t, container->text_width(part.c_str(), font)) && container->has_half_width_form(part.c_str(), font, false))
+                if(half_width(*t, container->text_width(part.c_str(), font) - el.parent()->css().get_letter_spacing()) &&
+                   container->has_half_width_form(part.c_str(), font, false))
                     f = half;
                 else
                     at.x -= t->start;
@@ -167,6 +168,9 @@ namespace
         const pixel_t mark_w   = container->text_width(mark.c_str(), mark_font);
         const pixel_t mark_top = centre + (mm.em_top() - mm.em_bottom()) / 2_px - mm.height + mm.descent;
         const bool    em_each  = vertical && css.get_text_orientation() == text_orientation_upright;
+        // letter-spacing is in the advances (the container's widths, after each character): a mark goes over the
+        // character, not over its spacing.
+        const pixel_t ls       = css.get_letter_spacing();
         for(size_t i = 0; i < text.size();)
         {
             const unsigned char c0 = text[i];
@@ -182,15 +186,15 @@ namespace
                 if(vertical)
                 {
                     x0 = vertical_advance(container, text, i, css.get_text_orientation(), css.get_font(),
-                                          css.get_font_upright(), fm.font_size, tcy);
+                                          css.get_font_upright(), fm.font_size + ls, tcy);
                     w  = em_each || token != tcy.end()
                              ? fm.font_size
                              : vertical_advance(container, text, i + n, css.get_text_orientation(), css.get_font(),
-                                                css.get_font_upright(), fm.font_size, tcy) - x0;
+                                                css.get_font_upright(), fm.font_size + ls, tcy) - x0 - ls;
                 } else
                 {
                     x0 = i ? container->text_width(text.substr(0, i).c_str(), css.get_font()) : 0_px;
-                    w  = container->text_width(text.substr(i, n).c_str(), css.get_font());
+                    w  = container->text_width(text.substr(i, n).c_str(), css.get_font()) - ls;
                 }
                 x0 += justify_shift(text, i, gap) - trim_shift(trims, i);
                 const pixel_t cx = pos.x + x0 + w / 2_px;
@@ -255,7 +259,8 @@ namespace
     // of the em by characters); with text-orientation: upright, each other character an em; else each upright character
     // measured alone in the font it is drawn with (`upright`: vert, its vertical form, maybe from another face than the
     // font's: twidget::text's CJK face for a Latin font's …), as Blink shapes vertical text top to bottom with no pair
-    // kerning between them, and each run of sideways characters as one horizontal run.
+    // kerning between them, and each run of sideways characters as one horizontal run. `em`: what an em character
+    // and a token take, its letter-spacing included (the container's widths include it for the others).
     litehtml::pixel_t vertical_advance(litehtml::document_container* container, const std::string& text, size_t end,
                                        litehtml::text_orientation orientation, litehtml::uint_ptr font,
                                        litehtml::uint_ptr upright, litehtml::pixel_t em,
@@ -333,6 +338,9 @@ namespace
         const uint_ptr      upright     = css.get_font_upright();
         const font_metrics& fm          = css.get_font_metrics();
         const pixel_t       em          = fm.font_size;
+        // letter-spacing goes after each character: it is in the container's widths (text_width), and an em
+        // character's or a token's pitch is an em and it. A glyph stands in its own advance, the spacing after it.
+        const pixel_t       ls          = css.get_letter_spacing();
         const auto          orientation = css.get_text_orientation();
         const pixel_t       baseline    = pos.y + pos.height - fm.descent;
         const pixel_t       cy          = central_baseline(container, text, css, baseline);
@@ -343,7 +351,7 @@ namespace
         // nearer by what the marks before them give up (render_text::trims).
         const std::vector<size_t> parts = cuts(text, gap, trims);
         auto advance = [&](size_t end) {
-            return vertical_advance(container, text, end, orientation, font, upright, em, tcy) + justify_shift(text, end, gap) -
+            return vertical_advance(container, text, end, orientation, font, upright, em + ls, tcy) + justify_shift(text, end, gap) -
                    trim_shift(trims, end);
         };
         // A sideways run is drawn a piece between two gaps (or around a trimmed mark: full width, moved back by the
@@ -406,13 +414,13 @@ namespace
             pixel_t           back  = 0_px;
             if(const char_trim* t = trim_at(trims, i))
             {
-                if(half_width(*t, all_upright ? em : container->text_width(glyph.c_str(), upright)) &&
+                if(half_width(*t, all_upright ? em : container->text_width(glyph.c_str(), upright) - ls) &&
                    container->has_half_width_form(glyph.c_str(), font, true))
                     f = css.get_font_half();
                 else
                     back = t->start;
             }
-            const pixel_t     w     = container->text_width(glyph.c_str(), upright);
+            const pixel_t     w     = container->text_width(glyph.c_str(), upright) - ls;
             const pixel_t     cx    = pos.x + advance(i) - back + (all_upright ? em : w) / 2_px;
             paint_group       group;
             group.matrix = upright_matrix(float(cx), float(cy));
@@ -845,7 +853,8 @@ void litehtml::el_text::compute_styles(bool /*recursive*/)
                 m_size.width = el_parent->css().is_vertical_rl()
                                    ? vertical_advance(get_document()->container(), measured, measured.size(),
                                                       el_parent->css().get_text_orientation(), font,
-                                                      el_parent->css().get_font_upright(), fm.font_size, m_tate_chu_yoko)
+                                                      el_parent->css().get_font_upright(),
+                                                      fm.font_size + el_parent->css().get_letter_spacing(), m_tate_chu_yoko)
                                    : get_document()->container()->text_width(measured.c_str(), font);
             }
             if(ends_with_soft_hyphen() && !el_parent->css().is_vertical_rl())
@@ -1026,7 +1035,8 @@ litehtml::pixel_t litehtml::el_text::advance_to(const std::string& shown, size_t
         static const std::vector<cjk::span> no_tokens;
         const css_properties& css = el_parent->css();
         return vertical_advance(get_document()->container(), shown, bytes, css.get_text_orientation(), font,
-                                css.get_font_upright(), css.get_font_metrics().font_size, shown == display_text() ? m_tate_chu_yoko : no_tokens);
+                                css.get_font_upright(), css.get_font_metrics().font_size + css.get_letter_spacing(),
+                                shown == display_text() ? m_tate_chu_yoko : no_tokens);
     }
     if(!m_use_transformed && m_run && bytes <= shown.size() && m_run_end - m_run_begin == shown.size() && shown == m_text)
         for(const auto& entry : m_run->advances)
@@ -1134,10 +1144,12 @@ std::vector<litehtml::char_trim> litehtml::el_text::compression(const std::strin
 
 litehtml::pixel_t litehtml::el_text::char_advance(const std::string& shown, size_t from, size_t to) const
 {
+    // The character's own advance: compression and squeezing take a share of it, not of the letter-spacing after it
+    // (which the container's widths include).
     const css_properties& css = parent()->css();
     return css.is_vertical_rl() && css.get_text_orientation() == text_orientation_upright
                ? css.get_font_metrics().font_size
-               : get_document()->container()->text_width(shown.substr(from, to - from).c_str(), css.get_font());
+               : get_document()->container()->text_width(shown.substr(from, to - from).c_str(), css.get_font()) - css.get_letter_spacing();
 }
 
 std::vector<litehtml::char_squeeze> litehtml::el_text::squeezable(const std::string& shown, const std::vector<char_trim>& trims,
