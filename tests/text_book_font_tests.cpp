@@ -105,6 +105,50 @@ int main() {
         CHECK(shared.create_font(families, 16, 400, false, "", m) == system_font, "system font survives closing the book");
     }
 
+    // Synthetic bold (CSS Fonts 4 font-synthesis: weight): bold text in a book family with no bold face is drawn in its
+    // regular face made bold, as browsers do (WebKit, Blink: Skia's fake bold); it was drawn regular. A face of its
+    // own: the same file, weight class 700 (a painter that draws by file asks for that weight: Skia emboldens), its
+    // outlines emboldened in place (a painter that draws the engine's outlines), the advances the regular face's.
+    {
+        TextOptions options;
+        options.reuse_fonts = true;
+        TextBackend shared(options);
+        TextBackend::BookFonts book(shared);
+        CHECK(book.add("Regular Only", 400, false, cases[1].bytes), "a family with a regular face only");
+        const int regular = book.create_font("\"Regular Only\"", 16, 400, false, "", m);
+        const int bold = book.create_font("\"Regular Only\"", 16, 700, false, "", m);
+        const Face* rf = shared.fonts().at(regular).face;
+        const Face* bf = shared.fonts().at(bold).face;
+        CHECK(rf && bf && rf != bf, "bold: a face of its own");
+        if (rf && bf) {
+            CHECK(face_info(bf).weightClass == 700 && face_info(rf).weightClass < 600, "bold: weight class %d (regular %d)",
+                  face_info(bf).weightClass, face_info(rf).weightClass);
+            CHECK(face_bytes(face_info(bf).id) == face_bytes(face_info(rf).id), "bold: the regular face's file");
+            CHECK(face_info(bf).family == face_info(rf).family, "bold: the regular face's family");
+            CHECK(std::fabs(shared.text_width(bold, "Hamburg") - shared.text_width(regular, "Hamburg")) < 0.001f,
+                  "bold: the regular face's advances: %g, %g", shared.text_width(bold, "Hamburg"), shared.text_width(regular, "Hamburg"));
+            const auto runs = shared.shape(bold, "H");
+            if (glyph_outlines_available() && runs.size() == 1 && runs[0].glyphs.size() == 1) {
+                GlyphOutline r, b;
+                CHECK(encode_glyph_outline(face_info(rf).id, runs[0].glyphs[0], r) &&
+                          encode_glyph_outline(face_info(bf).id, runs[0].glyphs[0], b),
+                      "bold: outlines");
+                CHECK(b.maxX - b.minX > r.maxX - r.minX && b.maxY - b.minY > r.maxY - r.minY, "bold: H emboldened: %d x %d, regular %d x %d",
+                      b.maxX - b.minX, b.maxY - b.minY, r.maxX - r.minX, r.maxY - r.minY);
+            }
+        }
+        CHECK(book.create_font("\"Regular Only\"", 20, 700, false, "", m) != bold &&
+                  shared.fonts().at(book.create_font("\"Regular Only\"", 20, 700, false, "", m)).face == bf,
+              "bold at another size: the same bold face");
+        CHECK(shared.fonts().at(book.create_font("\"Regular Only\"", 16, 500, false, "", m)).face == rf, "500: the regular face");
+        // A family with a bold face: that face, not a synthetic one.
+        CHECK(book.add("With Bold", 400, false, cases[1].bytes) && book.add("With Bold", 700, false, cases[2].bytes),
+              "a family with regular and bold faces");
+        const Face* own = shared.fonts().at(book.create_font("\"With Bold\"", 16, 700, false, "", m)).face;
+        CHECK(own && face_info(own).family == "With Bold" && face_bytes(face_info(own).id) != face_bytes(face_info(rf).id),
+              "bold with a bold face: the family's own bold face");
+    }
+
     std::printf("text_book_font_tests: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

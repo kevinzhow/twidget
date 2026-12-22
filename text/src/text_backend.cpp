@@ -1718,7 +1718,32 @@ int TextBackend::create_font(const std::string& families, float size, int weight
     return made;
 }
 
-std::vector<Face*> TextBackend::BookFonts::match(const std::string& families, int weight, bool italic) const {
+namespace {
+/// How much a synthetic bold face's outlines grow, in em, across and down (HarfBuzz's synthetic bold, in place):
+/// Skia's fake bold at 16 px (SkFont::setEmbolden: 1/24 em at 9 px to 1/32 em at 36 px), which a painter that
+/// draws by file gets from Flutter.
+constexpr float kSyntheticBold = 0.04f;
+} // namespace
+
+Face* TextBackend::BookFonts::bold(Face* plain) {
+    if (auto known = bold_.find(plain); known != bold_.end()) return known->second;
+    auto f = std::make_unique<Face>(*plain);
+    f->font = hb_font_create_sub_font(plain->font);  // its scale and variation coordinates
+    hb_font_set_synthetic_bold(f->font, kSyntheticBold, kSyntheticBold, true);
+    hb_font_make_immutable(f->font);
+    f->info.weightClass = 700;
+    Face* raw = f.get();
+    {
+        std::lock_guard l(g_mutex);
+        g_faceById.push_back(raw);
+        raw->info.id = int(g_faceById.size());
+    }
+    faces_.push_back(std::move(f));
+    bold_[plain] = raw;
+    return raw;
+}
+
+std::vector<Face*> TextBackend::BookFonts::match(const std::string& families, int weight, bool italic) {
     // The book's fonts the list names come before the system's (CSS Fonts 4 §4.5: @font-face families first).
     std::vector<Face*> book;
     if (registrations_.empty()) return book;
@@ -1736,7 +1761,11 @@ std::vector<Face*> TextBackend::BookFonts::match(const std::string& families, in
             int score = std::abs(b.weight - weight) + (b.italic != italic ? 10000 : 0);
             if (!best || score < bestScore) best = &b, bestScore = score;
         }
-        if (best && std::find(book.begin(), book.end(), best->face) == book.end()) book.push_back(best->face);
+        // Bold asked for (600 and over) of a family with no bold face: its face made bold, as browsers synthesize it
+        // (CSS Fonts 4 §5.2 font-synthesis: weight; Blink and WebKit for a web font's regular face).
+        Face* face = best ? best->face : nullptr;
+        if (face && weight >= 600 && best->weight < 600 && face->info.weightClass < 600) face = bold(face);
+        if (face && std::find(book.begin(), book.end(), face) == book.end()) book.push_back(face);
     }
     return book;
 }

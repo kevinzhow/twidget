@@ -156,11 +156,14 @@ public:
             bool italic;
             Face* face;
         };
-        std::vector<Face*> match(const std::string& families, int weight, bool italic) const;
+        std::vector<Face*> match(const std::string& families, int weight, bool italic);
+        /// `plain` (a face of this book) made bold: a face of its own, made once (synthetic_bold in text_backend.cpp).
+        Face* bold(Face* plain);
 
         TextBackend& backend_;
         std::map<std::string, std::vector<Registration>> registrations_;
-        std::vector<std::unique_ptr<Face>> faces_;
+        std::vector<std::unique_ptr<Face>> faces_;  // the registrations' faces and their bold copies
+        std::map<const Face*, Face*> bold_;
         std::vector<int> fontIds_;
         std::map<std::string, std::pair<int, twlite::FontMetrics>> fontKeys_;
     };
